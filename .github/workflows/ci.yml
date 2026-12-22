@@ -1,0 +1,64 @@
+name: CI
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+
+jobs:
+  check-test-render:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain components
+        run: rustup component add rustfmt clippy
+
+      - name: Install FFmpeg and Roboto font
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg fonts-roboto
+
+      - name: Check formatting
+        run: cargo fmt --all --check
+
+      - name: Run clippy
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: Run tests
+        run: cargo test --all-targets
+
+      - name: Single vs. multi-thread 1080x1920 compositor benchmark
+        run: cargo run --release -- bench --frames 60 --width 1080 --height 1920
+
+      - name: Highlight slicer, motion router, VRAM recovery & agent schema
+        run: |
+          cargo run --release -- clip --srt examples/sample_transcript.srt
+          cargo run --release -- route-demo
+          cargo run --release -- schema | head -n 20
+
+      - name: End-to-end 3-scene MP4 render (90 frames, 1080x1920 + WAV + PNG cover + CapCut draft)
+        run: |
+          cargo run --release -- demo --out /tmp/vl-demo --frames-per-scene 30 --fps 30
+          test -s /tmp/vl-demo/vidloom_demo_9x16.mp4
+          test -s /tmp/vl-demo/vidloom_demo_9x16.wav
+          test -s /tmp/vl-demo/vidloom_demo_9x16.ass
+          test -s /tmp/vl-demo/vidloom_demo_9x16.srt
+          test -s /tmp/vl-demo/draft_content.json
+          test -s /tmp/vl-demo/draft_meta_info.json
+          test -s /tmp/vl-demo/cover_9x16.png
+          test -s /tmp/vl-demo/chapters.txt
+          ffprobe -v error -select_streams v:0 \
+            -show_entries stream=codec_name,width,height \
+            -of default=noprint_wrappers=1 \
+            /tmp/vl-demo/vidloom_demo_9x16.mp4 | tee /tmp/vprobe.txt
+          grep -q "codec_name=h264" /tmp/vprobe.txt
+          grep -q "width=1080" /tmp/vprobe.txt
+          grep -q "height=1920" /tmp/vprobe.txt
+          ffprobe -v error -select_streams a:0 \
+            -show_entries stream=codec_name \
+            -of default=noprint_wrappers=1 \
+            /tmp/vl-demo/vidloom_demo_9x16.mp4 | tee /tmp/aprobe.txt
+          grep -q "codec_name=aac" /tmp/aprobe.txt

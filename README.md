@@ -1,0 +1,59 @@
+# vidloom
+
+[![CI](https://github.com/zok213/vidloom/actions/workflows/ci.yml/badge.svg)](https://github.com/zok213/vidloom/actions/workflows/ci.yml)
+![Zero Dependencies](https://img.shields.io/badge/dependencies-0-brightgreen)
+![unsafe forbidden](https://img.shields.io/badge/unsafe-forbidden-blue)
+![License MIT](https://img.shields.io/badge/license-MIT-green)
+
+**Browser-free, multi-threaded pure-Rust video editing & localization engine** unifying five automated short-form video workflows — without spinning up Headless Chromium, Node.js, or Python runtime dependencies.
+
+## Five Unified Workflows + Native Rust Compositor
+
+```text
+  SRT / Transcript ──▶ clipper.rs      (1. Highlight slicer & chapters)
+  CSV / Script     ──▶ storyboard.rs   (2. Multi-scene reel + transitions)
+                   ──▶ localize.rs     (3. Glossary, pacing checks & karaoke {\k} ASS/SRT)
+  Frames / GPU     ──▶ motion.rs       (4. STTN / LaMa / ProPainter router)
+                   ──▶ vram_tuner.rs   (   VRAM tiering & OOM recovery state machine)
+  Timeline         ──▶ draft.rs        (5. Keyframed CapCut draft JSON + agent schema)
+  Audio & Pixels   ──▶ audio_dsp.rs    (   Native PCM envelope ducking + -1.5 dBFS limiter)
+                   ──▶ compositor.rs   (6. Multi-threaded RGB24 keyframe + karaoke engine)
+                           │
+                           ▼  1 MiB buffered rawvideo rgb24 (pipe:0, stderr=null)
+                      pipe_encoder.rs  ──▶ FFmpeg (libx264 / h264_nvenc + AAC) + cover PNG
+```
+
+| Workflow Module | What It Does |
+| :--- | :--- |
+| `src/clipper.rs` | Parses SRT cues, scores viral/keypoint windows, snaps cuts to punctuation/pause boundaries, emits ranked clip proposals & chapter timestamps |
+| `src/storyboard.rs` | Builds multi-scene reels (`9:16` / `4:5` / `16:9`) with `Cut`, `Crossfade`, and `WipeUp` transitions from CSV or scripts |
+| `src/localize.rs` | Applies domain glossaries, enforces dubbing/reading pacing (`CPS` & `syl/s`), distributes word-level timings, exports `.srt` & karaoke `{\k}` `.ass` |
+| `src/motion.rs` & `src/vram_tuner.rs` | Routes segments to `Sttn { skip_detection }`, `LaMa`, or `ProPainter` via temporal delta/jitter/saturation/edge heuristics; deterministically handles CUDA OOM step-downs |
+| `src/draft.rs` | Compiles multi-track CapCut/JianYing `draft_content.json` + `draft_meta_info.json` with keyframe curves (`alpha`, `position_y`), plus `vidloom schema` for n8n/AI agents |
+| `src/compositor.rs` & `src/audio_dsp.rs` | Parallel row-band rendering (`std::thread::scope`), single reused `5.93 MiB` `1080×1920` RGB24 buffer, integer fixed-point alpha blending, word-by-word karaoke pills, stereo PCM envelope ducking & EBU R128 filtergraph |
+
+## Quickstart
+
+```bash
+# Single-thread vs. multi-thread 1080x1920 benchmark (no FFmpeg needed)
+cargo run --release -- bench --frames 60 --width 1080 --height 1920
+
+# Extract ranked highlight clips & chapters from an SRT transcript
+cargo run --release -- clip --srt examples/sample_transcript.srt --out out/clips
+
+# Compile storyboard -> karaoke ASS, SRT, CapCut draft JSON, and EBU R128 filtergraph
+cargo run --release -- plan --csv examples/sample_scenes.csv --out out/plan
+
+# Motion routing & CUDA OOM recovery walkthrough
+cargo run --release -- route-demo
+
+# Export JSON tool schema for n8n / AI-agent orchestration
+cargo run --release -- schema
+
+# Full 6-stage demo: 3-scene 90-frame 1080x1920 MP4 + ducked WAV + PNG cover + CapCut draft
+cargo run --release -- demo --out out/demo --frames-per-scene 30 --fps 30
+```
+
+## License
+
+MIT — see [LICENSE](LICENSE).
