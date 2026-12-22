@@ -22,7 +22,9 @@ pub mod localize;
 pub mod motion;
 pub mod pipe_encoder;
 pub mod pipeline;
+pub mod probe;
 pub mod storyboard;
+pub mod video_ops;
 pub mod vram_tuner;
 
 pub use audio_dsp::{
@@ -46,8 +48,13 @@ pub use pipe_encoder::{
 pub use pipeline::{
     BenchmarkReport, PipelineSummary, StageReport, run_benchmark, run_demo_pipeline,
 };
+pub use probe::{MediaInfo, parse_ffprobe_kv, probe_media};
 pub use storyboard::{
     AspectRatio, SceneSpec, Storyboard, TransitionKind, build_demo_storyboard, load_storyboard_csv,
     parse_hex_rgb, parse_timestamp,
+};
+pub use video_ops::{
+    AutoClipOptions, BatchRenderSummary, FitMode, TranscodeJob, build_transcode_args,
+    build_video_filter, escape_ass_path, run_auto_clip_pipeline, run_csv_render_pipeline,
 };
 pub use vram_tuner::{AsrPlan, ComputeType, Device, GpuSnapshot, VramTuner};

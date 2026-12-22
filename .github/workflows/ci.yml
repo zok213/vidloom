@@ -62,3 +62,34 @@ jobs:
             -of default=noprint_wrappers=1 \
             /tmp/vl-demo/vidloom_demo_9x16.mp4 | tee /tmp/aprobe.txt
           grep -q "codec_name=aac" /tmp/aprobe.txt
+
+      - name: End-to-end real 16:9 -> 9:16 blur-pad auto-clip render
+        run: |
+          ffmpeg -y -f lavfi -i testsrc2=size=1280x720:rate=30:duration=42 \
+            -f lavfi -i sine=frequency=440:sample_rate=48000:duration=42 \
+            -c:v libx264 -preset veryfast -pix_fmt yuv420p -c:a aac -b:a 128k \
+            -shortest /tmp/source_720p.mp4
+          cargo run --release -- probe --input /tmp/source_720p.mp4
+          cargo run --release -- auto-clip \
+            --input /tmp/source_720p.mp4 \
+            --srt examples/sample_transcript.srt \
+            --out /tmp/vl-autoclip \
+            --ratio 9:16 \
+            --blur-pad \
+            --max-clips 2
+          test -s /tmp/vl-autoclip/clip_01.mp4
+          test -s /tmp/vl-autoclip/clip_01.ass
+          test -s /tmp/vl-autoclip/chapters.txt
+          test -s /tmp/vl-autoclip/draft_content.json
+          ffprobe -v error -select_streams v:0 \
+            -show_entries stream=codec_name,width,height \
+            -of default=noprint_wrappers=1 \
+            /tmp/vl-autoclip/clip_01.mp4 | tee /tmp/ac_vprobe.txt
+          grep -q "codec_name=h264" /tmp/ac_vprobe.txt
+          grep -q "width=1080" /tmp/ac_vprobe.txt
+          grep -q "height=1920" /tmp/ac_vprobe.txt
+          ffprobe -v error -select_streams a:0 \
+            -show_entries stream=codec_name \
+            -of default=noprint_wrappers=1 \
+            /tmp/vl-autoclip/clip_01.mp4 | tee /tmp/ac_aprobe.txt
+          grep -q "codec_name=aac" /tmp/ac_aprobe.txt

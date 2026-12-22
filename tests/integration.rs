@@ -2,14 +2,15 @@ use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use vidloom::{
-    AspectRatio, ClipConfig, CodecBackend, ComputeType, Device, DuckingConfig, Easing,
-    EncodeConfig, FrameBuffer, GlossaryEntry, GpuSnapshot, InpaintAlgorithm, MotionConfig,
-    PacingConfig, SpeechSegment, VramTuner, apply_glossary, build_demo_storyboard,
-    build_ebu_r128_filtergraph, build_pipe_args, compile_capcut_draft, export_agent_skill_schema,
-    extract_highlights, format_chapters, gain_at_time, load_storyboard_csv, mix_ducked_stereo,
+    AspectRatio, AutoClipOptions, ClipConfig, CodecBackend, ComputeType, Device, DuckingConfig,
+    Easing, EncodeConfig, FitMode, FrameBuffer, GlossaryEntry, GpuSnapshot, InpaintAlgorithm,
+    MotionConfig, PacingConfig, SpeechSegment, TranscodeJob, VramTuner, apply_glossary,
+    build_demo_storyboard, build_ebu_r128_filtergraph, build_pipe_args, build_transcode_args,
+    build_video_filter, compile_capcut_draft, export_agent_skill_schema, extract_highlights,
+    format_chapters, gain_at_time, load_storyboard_csv, mix_ducked_stereo, parse_ffprobe_kv,
     parse_hex_rgb, parse_srt, parse_timestamp, render_karaoke_ass, render_srt, route_segment,
-    run_benchmark, run_demo_pipeline, segment_and_align, synthesize_demo_tracks,
-    write_wav_stereo_i16,
+    run_auto_clip_pipeline, run_benchmark, run_csv_render_pipeline, run_demo_pipeline,
+    segment_and_align, synthesize_demo_tracks, write_wav_stereo_i16,
 };
 
 fn temp_dir(tag: &str) -> PathBuf {
@@ -225,4 +226,84 @@ fn pipe_args_and_six_stage_demo_dry_run_work() {
     assert!(dir.join("draft_meta_info.json").is_file());
     assert!(dir.join("cover_9x16.ppm").is_file());
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn probe_kv_parser_and_blur_pad_filter_work() {
+    let v_out =
+        "codec_name=h264\nwidth=1280\nheight=720\nr_frame_rate=30000/1001\nduration=42.50\n";
+    let a_out = "codec_name=aac\n";
+    let info = parse_ffprobe_kv(v_out, a_out).unwrap();
+    assert_eq!(info.width, 1280);
+    assert_eq!(info.height, 720);
+    assert!((info.fps - 29.97002997).abs() < 1e-4);
+    assert!((info.duration_sec - 42.5).abs() < 1e-4);
+    assert_eq!(info.video_codec, "h264");
+    assert!(info.has_audio);
+
+    let crop = build_video_filter(AspectRatio::Vertical9x16, FitMode::CenterCrop, None);
+    assert!(crop.contains("crop=1080:1920"));
+    let blur = build_video_filter(
+        AspectRatio::Vertical9x16,
+        FitMode::BlurPad,
+        Some(PathBuf::from(r"D:\out\sub.ass").as_path()),
+    );
+    assert!(blur.contains("boxblur=20:5"));
+    assert!(blur.contains("overlay=(W-w)/2:(H-h)/2"));
+    assert!(blur.contains("ass="));
+
+    let args = build_transcode_args(&TranscodeJob {
+        input: PathBuf::from("in.mp4"),
+        output: PathBuf::from("out.mp4"),
+        start_sec: 1.5,
+        end_sec: 15.0,
+        ratio: AspectRatio::Vertical9x16,
+        fit: FitMode::BlurPad,
+        ass_path: None,
+        codec: CodecBackend::Libx264,
+        crf: 22,
+        loudnorm: true,
+    });
+    assert!(args.contains(&"loudnorm=I=-14:TP=-1.5:LRA=11".to_string()));
+    assert!(args.contains(&"+faststart".to_string()));
+}
+
+#[test]
+fn auto_clip_and_csv_render_dry_run_work() {
+    let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples");
+    let srt_path = manifest.join("sample_transcript.srt");
+    let csv_path = manifest.join("sample_scenes.csv");
+
+    let ac_dir = temp_dir("autoclip");
+    let ac_summary = run_auto_clip_pipeline(
+        PathBuf::from("source.mp4").as_path(),
+        &srt_path,
+        &ac_dir,
+        &AutoClipOptions {
+            max_clips: 2,
+            dry_run: true,
+            ..AutoClipOptions::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(ac_summary.clip_count, 2);
+    assert!(ac_dir.join("clip_01.ass").is_file());
+    assert!(ac_dir.join("chapters.txt").is_file());
+    assert!(ac_dir.join("draft_content.json").is_file());
+    let _ = std::fs::remove_dir_all(&ac_dir);
+
+    let r_dir = temp_dir("render");
+    let r_summary = run_csv_render_pipeline(
+        &csv_path,
+        &r_dir,
+        FitMode::BlurPad,
+        CodecBackend::Libx264,
+        "ffmpeg",
+        true,
+    )
+    .unwrap();
+    assert_eq!(r_summary.clip_count, 3);
+    assert!(r_dir.join("vu_reel_01.ass").is_file());
+    assert!(r_dir.join("draft_content.json").is_file());
+    let _ = std::fs::remove_dir_all(&r_dir);
 }

@@ -10,10 +10,11 @@ use std::process::ExitCode;
 
 use vidloom::pipeline::default_threads;
 use vidloom::{
-    ClipConfig, DuckingConfig, GpuSnapshot, MotionConfig, SpeechSegment, VramTuner,
-    build_ebu_r128_filtergraph, compile_capcut_draft, export_agent_skill_schema,
-    extract_highlights, format_chapters, load_storyboard_csv, parse_srt, render_karaoke_ass,
-    render_srt, route_segment, run_benchmark, run_demo_pipeline,
+    AspectRatio, AutoClipOptions, ClipConfig, CodecBackend, DuckingConfig, FitMode, GpuSnapshot,
+    MotionConfig, SpeechSegment, VramTuner, build_ebu_r128_filtergraph, compile_capcut_draft,
+    export_agent_skill_schema, extract_highlights, format_chapters, load_storyboard_csv, parse_srt,
+    probe_media, render_karaoke_ass, render_srt, route_segment, run_auto_clip_pipeline,
+    run_benchmark, run_csv_render_pipeline, run_demo_pipeline,
 };
 
 fn parse_flag_value(args: &[String], flag: &str) -> Option<String> {
@@ -26,8 +27,11 @@ fn has_flag(args: &[String], flag: &str) -> bool {
 
 fn print_usage() {
     println!(
-        "vidloom v0.2.0 — Browser-free multi-threaded Rust video automation engine\n\
+        "vidloom v0.3.0 — Browser-free multi-threaded Rust video automation engine\n\
          Usage:\n\
+           vidloom probe --input <video.mp4>\n\
+           vidloom auto-clip --input <video.mp4> --srt <path> --out <dir> [--ratio 9:16] [--blur-pad] [--max-clips 3] [--nvenc] [--dry-run]\n\
+           vidloom render --csv <path> --out <dir> [--blur-pad] [--nvenc] [--dry-run]\n\
            vidloom demo --out <dir> [--frames-per-scene 30] [--fps 30] [--threads N] [--dry-run]\n\
            vidloom bench [--frames 60] [--width 1080] [--height 1920] [--threads N]\n\
            vidloom clip --srt <path> [--out <dir>]\n\
@@ -237,9 +241,139 @@ fn cmd_route_demo() -> ExitCode {
     ExitCode::SUCCESS
 }
 
+fn cmd_probe(args: &[String]) -> ExitCode {
+    let Some(input) = parse_flag_value(args, "--input") else {
+        eprintln!("error: --input <video.mp4> is required");
+        return ExitCode::FAILURE;
+    };
+    match probe_media("ffprobe", &PathBuf::from(&input)) {
+        Ok(info) => {
+            println!(
+                "[probe] {}x{} | {:.2} fps | {:.2}s | codec={} | audio={}",
+                info.width,
+                info.height,
+                info.fps,
+                info.duration_sec,
+                info.video_codec,
+                info.has_audio
+            );
+            ExitCode::SUCCESS
+        }
+        Err(err) => {
+            eprintln!("error: {err}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn cmd_auto_clip(args: &[String]) -> ExitCode {
+    let Some(input) = parse_flag_value(args, "--input") else {
+        eprintln!("error: --input <video.mp4> is required");
+        return ExitCode::FAILURE;
+    };
+    let Some(srt) = parse_flag_value(args, "--srt") else {
+        eprintln!("error: --srt <path> is required");
+        return ExitCode::FAILURE;
+    };
+    let out_dir = PathBuf::from(parse_flag_value(args, "--out").unwrap_or_else(|| "out".into()));
+    let ratio = parse_flag_value(args, "--ratio")
+        .as_deref()
+        .map(AspectRatio::parse)
+        .transpose()
+        .unwrap_or(Some(AspectRatio::Vertical9x16))
+        .unwrap_or(AspectRatio::Vertical9x16);
+    let fit = if has_flag(args, "--blur-pad") {
+        FitMode::BlurPad
+    } else {
+        FitMode::CenterCrop
+    };
+    let max_clips = parse_flag_value(args, "--max-clips")
+        .and_then(|v| v.parse::<usize>().ok())
+        .unwrap_or(3);
+    let codec = if has_flag(args, "--nvenc") {
+        CodecBackend::H264Nvenc
+    } else {
+        CodecBackend::Libx264
+    };
+    let dry_run = has_flag(args, "--dry-run");
+    let opts = AutoClipOptions {
+        ratio,
+        fit,
+        max_clips,
+        codec,
+        dry_run,
+        ..AutoClipOptions::default()
+    };
+
+    match run_auto_clip_pipeline(&PathBuf::from(input), &PathBuf::from(srt), &out_dir, &opts) {
+        Ok(summary) => {
+            println!(
+                "[auto-clip] {} clip(s) (dry_run={}) | draft={} | first={}",
+                summary.clip_count,
+                summary.dry_run,
+                summary.draft_path.display(),
+                summary
+                    .outputs
+                    .first()
+                    .map(|p| p.display().to_string())
+                    .unwrap_or_default()
+            );
+            ExitCode::SUCCESS
+        }
+        Err(err) => {
+            eprintln!("error: auto-clip failed: {err}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn cmd_render(args: &[String]) -> ExitCode {
+    let Some(csv_raw) = parse_flag_value(args, "--csv") else {
+        eprintln!("error: --csv <path> is required");
+        return ExitCode::FAILURE;
+    };
+    let out_dir = PathBuf::from(parse_flag_value(args, "--out").unwrap_or_else(|| "out".into()));
+    let fit = if has_flag(args, "--blur-pad") {
+        FitMode::BlurPad
+    } else {
+        FitMode::CenterCrop
+    };
+    let codec = if has_flag(args, "--nvenc") {
+        CodecBackend::H264Nvenc
+    } else {
+        CodecBackend::Libx264
+    };
+    let dry_run = has_flag(args, "--dry-run");
+    match run_csv_render_pipeline(
+        &PathBuf::from(csv_raw),
+        &out_dir,
+        fit,
+        codec,
+        "ffmpeg",
+        dry_run,
+    ) {
+        Ok(summary) => {
+            println!(
+                "[render] {} clip(s) (dry_run={}) | draft={}",
+                summary.clip_count,
+                summary.dry_run,
+                summary.draft_path.display()
+            );
+            ExitCode::SUCCESS
+        }
+        Err(err) => {
+            eprintln!("error: render failed: {err}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = env::args().skip(1).collect();
     match args.first().map(String::as_str) {
+        Some("probe") => cmd_probe(&args[1..]),
+        Some("auto-clip") => cmd_auto_clip(&args[1..]),
+        Some("render") => cmd_render(&args[1..]),
         Some("demo") => cmd_demo(&args[1..]),
         Some("bench") => cmd_bench(&args[1..]),
         Some("clip") => cmd_clip(&args[1..]),

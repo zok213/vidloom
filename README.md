@@ -51,6 +51,15 @@ Measured automatically in [GitHub Actions CI #2](https://github.com/zok213/vidlo
 ## Quickstart
 
 ```bash
+# Inspect real source media metadata via ffprobe
+cargo run --release -- probe --input path/to/video.mp4
+
+# Real 16:9 -> 9:16 blur-pad auto-clip slicer with burned karaoke ASS + CapCut draft
+cargo run --release -- auto-clip --input video.mp4 --srt examples/sample_transcript.srt --out out/clips --ratio 9:16 --blur-pad --max-clips 2
+
+# Batch render CSV scenes with real footage (add --nvenc for NVIDIA GPU or --dry-run)
+cargo run --release -- render --csv examples/sample_scenes.csv --out out/batch --blur-pad
+
 # Single-thread vs. multi-thread 1080x1920 benchmark (no FFmpeg needed)
 cargo run --release -- bench --frames 60 --width 1080 --height 1920
 
