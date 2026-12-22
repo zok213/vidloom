@@ -7,6 +7,22 @@
 
 **Browser-free, multi-threaded pure-Rust video editing & localization engine** unifying five automated short-form video workflows — without spinning up Headless Chromium, Node.js, or Python runtime dependencies.
 
+<p align="center">
+  <img src="assets/preview_storyboard.png" alt="vidloom 3-scene 9:16 storyboard preview" width="880" />
+  <br/>
+  <sub>3-scene 9:16 storyboard preview matching <code>build_demo_storyboard()</code> (<code>Cut</code> &rarr; <code>Crossfade</code> &rarr; <code>WipeUp</code>)</sub>
+</p>
+
+## Verified CI Benchmarks (`ubuntu-latest`, `--release`, `1080×1920`)
+
+Measured automatically in [GitHub Actions CI #2](https://github.com/zok213/vidloom/actions/runs/50963281462):
+
+| Workload | Config | Elapsed | Throughput | Memory |
+| :--- | :--- | :---: | :---: | :---: |
+| Pure-Rust Compositor (`bench`) | `1 thread`, `60 frames` | `155.2 ms` | **`386.55 FPS`** | `5.93 MiB` reused (zero per-frame alloc) |
+| Pure-Rust Compositor (`bench`) | `4 threads`, `60 frames` | `119.7 ms` | **`501.12 FPS`** (`1.30×`) | `5.93 MiB` reused (zero per-frame alloc) |
+| End-to-End 3-Scene MP4 Pipe (`demo`) | `4 threads`, `90 frames` + WAV + H.264/AAC | `1115.4 ms` | **`80.69 FPS`** | `1 MiB` buffered `pipe:0` |
+
 ## Five Unified Workflows + Native Rust Compositor
 
 ```text
