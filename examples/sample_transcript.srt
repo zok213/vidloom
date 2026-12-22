@@ -1,0 +1,19 @@
+1
+00:00:00,000 --> 00:00:06,000
+Why spin up headless Chrome when pure Rust renders 1080x1920 frames?
+
+2
+00:00:06,500 --> 00:00:14,000
+In this benchmark demo, vidloom combines highlight slicing and karaoke captions.
+
+3
+00:00:14,800 --> 00:00:22,500
+How fast is multi-threaded compositing with zero runtime dependencies?
+
+4
+00:00:24,000 --> 00:00:32,000
+It routes motion inpainting and ducks background music cleanly to -1.5 dBFS.
+
+5
+00:00:33,000 --> 00:00:41,000
+Finally it exports CapCut drafts and streams raw RGB24 straight to FFmpeg.
