@@ -1,0 +1,23 @@
+[package]
+name = "vidloom"
+version = "0.2.0"
+edition = "2024"
+license = "MIT"
+description = "Browser-free multi-threaded Rust video editing & localization engine unifying auto-clipping, script-to-reel storyboarding, karaoke subtitle pacing, motion inpaint routing, EBU R128 ducking, and CapCut draft compilation."
+repository = "https://github.com/zok213/vidloom"
+authors = ["Mai Phuoc Minh Tai <maiphuocminhtai21032005@gmail.com>"]
+
+[lib]
+name = "vidloom"
+path = "src/lib.rs"
+
+[[bin]]
+name = "vidloom"
+path = "src/main.rs"
+
+[dependencies]
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
