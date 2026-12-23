@@ -28,12 +28,12 @@ fn has_flag(args: &[String], flag: &str) -> bool {
 
 fn print_usage() {
     println!(
-        "vidloom v0.3.0 — Browser-free multi-threaded Rust video automation engine\n\
+        "vidloom v0.4.0 — Browser-free multi-threaded Rust video automation engine\n\
          Usage:\n\
            vidloom probe --input <video.mp4>\n\
            vidloom trim-silence --input <audio.wav> --out <dir> [--threshold-db -35] [--min-silence 0.4] [--pad 0.08]\n\
-           vidloom auto-clip --input <video.mp4> --srt <path> --out <dir> [--ratio 9:16] [--blur-pad] [--max-clips 3] [--nvenc] [--dry-run]\n\
-           vidloom render --csv <path> --out <dir> [--blur-pad] [--nvenc] [--dry-run]\n\
+           vidloom auto-clip --input <video.mp4> --srt <path> --out <dir> [--ratio 9:16] [--blur-pad] [--max-clips 3] [--jobs N] [--nvenc] [--dry-run]\n\
+           vidloom render --csv <path> --out <dir> [--blur-pad] [--jobs N] [--nvenc] [--dry-run]\n\
            vidloom demo --out <dir> [--frames-per-scene 30] [--fps 30] [--threads N] [--dry-run]\n\
            vidloom bench [--frames 60] [--width 1080] [--height 1920] [--threads N]\n\
            vidloom clip --srt <path> [--out <dir>]\n\
@@ -297,12 +297,16 @@ fn cmd_auto_clip(args: &[String]) -> ExitCode {
     } else {
         CodecBackend::Libx264
     };
+    let jobs = parse_flag_value(args, "--jobs")
+        .and_then(|v| v.parse::<usize>().ok())
+        .unwrap_or(1);
     let dry_run = has_flag(args, "--dry-run");
     let opts = AutoClipOptions {
         ratio,
         fit,
         max_clips,
         codec,
+        jobs,
         dry_run,
         ..AutoClipOptions::default()
     };
@@ -310,15 +314,12 @@ fn cmd_auto_clip(args: &[String]) -> ExitCode {
     match run_auto_clip_pipeline(&PathBuf::from(input), &PathBuf::from(srt), &out_dir, &opts) {
         Ok(summary) => {
             println!(
-                "[auto-clip] {} clip(s) (dry_run={}) | draft={} | first={}",
+                "[auto-clip] {} clip(s) (jobs={}, dry_run={}) | manifest={} | draft={}",
                 summary.clip_count,
+                jobs.clamp(1, 16),
                 summary.dry_run,
+                summary.manifest_path.display(),
                 summary.draft_path.display(),
-                summary
-                    .outputs
-                    .first()
-                    .map(|p| p.display().to_string())
-                    .unwrap_or_default()
             );
             ExitCode::SUCCESS
         }
@@ -345,6 +346,9 @@ fn cmd_render(args: &[String]) -> ExitCode {
     } else {
         CodecBackend::Libx264
     };
+    let jobs = parse_flag_value(args, "--jobs")
+        .and_then(|v| v.parse::<usize>().ok())
+        .unwrap_or(1);
     let dry_run = has_flag(args, "--dry-run");
     match run_csv_render_pipeline(
         &PathBuf::from(csv_raw),
@@ -352,13 +356,16 @@ fn cmd_render(args: &[String]) -> ExitCode {
         fit,
         codec,
         "ffmpeg",
+        jobs,
         dry_run,
     ) {
         Ok(summary) => {
             println!(
-                "[render] {} clip(s) (dry_run={}) | draft={}",
+                "[render] {} clip(s) (jobs={}, dry_run={}) | manifest={} | draft={}",
                 summary.clip_count,
+                jobs.clamp(1, 16),
                 summary.dry_run,
+                summary.manifest_path.display(),
                 summary.draft_path.display()
             );
             ExitCode::SUCCESS

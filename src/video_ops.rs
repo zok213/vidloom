@@ -60,6 +60,8 @@ pub struct AutoClipOptions {
     pub crf: u8,
     /// FFmpeg executable name or path.
     pub ffmpeg_bin: String,
+    /// Number of parallel FFmpeg worker threads (`1..=16`).
+    pub jobs: usize,
     /// Emit manifests/ASS and print commands without running FFmpeg.
     pub dry_run: bool,
 }
@@ -73,6 +75,7 @@ impl Default for AutoClipOptions {
             codec: CodecBackend::Libx264,
             crf: 22,
             ffmpeg_bin: "ffmpeg".to_string(),
+            jobs: 1,
             dry_run: false,
         }
     }
@@ -87,8 +90,118 @@ pub struct BatchRenderSummary {
     pub outputs: Vec<PathBuf>,
     /// Path to compiled CapCut draft JSON.
     pub draft_path: PathBuf,
+    /// Path to structured `manifest.json` report.
+    pub manifest_path: PathBuf,
     /// Whether FFmpeg execution was skipped (`--dry-run`).
     pub dry_run: bool,
+}
+
+struct ManifestEntry {
+    id: String,
+    start_sec: f64,
+    end_sec: f64,
+    output_mp4: PathBuf,
+    ass_path: PathBuf,
+}
+
+fn json_escape_str(input: &str) -> String {
+    input
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"")
+        .replace('\n', "\\n")
+        .replace('\r', "\\r")
+}
+
+fn write_batch_manifest(
+    out_dir: &Path,
+    draft_path: &Path,
+    dry_run: bool,
+    jobs: usize,
+    entries: &[ManifestEntry],
+) -> io::Result<PathBuf> {
+    let items = entries
+        .iter()
+        .map(|e| {
+            let dur = (e.end_sec - e.start_sec).max(0.0);
+            format!(
+                "    {{\n\
+                 \"id\": \"{}\",\n\
+                 \"start_sec\": {:.3},\n\
+                 \"end_sec\": {:.3},\n\
+                 \"duration_sec\": {:.3},\n\
+                 \"output_mp4\": \"{}\",\n\
+                 \"ass_path\": \"{}\"\n\
+                 }}",
+                json_escape_str(&e.id),
+                e.start_sec,
+                e.end_sec,
+                dur,
+                json_escape_str(&e.output_mp4.to_string_lossy()),
+                json_escape_str(&e.ass_path.to_string_lossy()),
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(",\n");
+    let json = format!(
+        "{{\n\
+         \"generator\": \"vidloom\",\n\
+         \"version\": \"0.4.0\",\n\
+         \"dry_run\": {dry_run},\n\
+         \"jobs\": {jobs},\n\
+         \"clip_count\": {},\n\
+         \"draft_path\": \"{}\",\n\
+         \"clips\": [\n{items}\n  ]\n}}\n",
+        entries.len(),
+        json_escape_str(&draft_path.to_string_lossy()),
+    );
+    let path = out_dir.join("manifest.json");
+    fs::write(&path, json)?;
+    Ok(path)
+}
+
+fn execute_jobs_parallel(
+    ffmpeg_bin: &str,
+    jobs: &[TranscodeJob],
+    workers: usize,
+) -> io::Result<()> {
+    if jobs.is_empty() {
+        return Ok(());
+    }
+    let w = workers.clamp(1, 16).min(jobs.len());
+    if w == 1 {
+        for job in jobs {
+            let args = build_transcode_args(job);
+            run_ffmpeg_args(ffmpeg_bin, &args)?;
+        }
+        return Ok(());
+    }
+
+    let chunk_size = jobs.len().div_ceil(w);
+    let results: Vec<io::Result<()>> = std::thread::scope(|s| {
+        let handles: Vec<_> = jobs
+            .chunks(chunk_size)
+            .map(|chunk| {
+                s.spawn(move || {
+                    for job in chunk {
+                        let args = build_transcode_args(job);
+                        run_ffmpeg_args(ffmpeg_bin, &args)?;
+                    }
+                    Ok(())
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .map(|h| {
+                h.join()
+                    .unwrap_or_else(|_| Err(io::Error::other("FFmpeg worker thread panicked")))
+            })
+            .collect()
+    });
+    for res in results {
+        res?;
+    }
+    Ok(())
 }
 
 /// Escape filesystem path characters for FFmpeg's `libass` `ass=` filter argument.
@@ -208,6 +321,8 @@ pub fn run_auto_clip_pipeline(
     let pacing = PacingConfig::default();
     let mut scenes = Vec::with_capacity(clips.len());
     let mut outputs = Vec::with_capacity(clips.len());
+    let mut pending_jobs = Vec::with_capacity(clips.len());
+    let mut manifest_entries = Vec::with_capacity(clips.len());
 
     for clip in &clips {
         let mut caps = Vec::new();
@@ -231,15 +346,21 @@ pub fn run_auto_clip_pipeline(
             end_sec: clip.end_sec,
             ratio: opts.ratio,
             fit: opts.fit,
-            ass_path: Some(ass_path),
+            ass_path: Some(ass_path.clone()),
             codec: opts.codec,
             crf: opts.crf,
             loudnorm: true,
         };
         if !opts.dry_run {
-            let args = build_transcode_args(&job);
-            run_ffmpeg_args(&opts.ffmpeg_bin, &args)?;
+            pending_jobs.push(job);
         }
+        manifest_entries.push(ManifestEntry {
+            id: clip.id.clone(),
+            start_sec: clip.start_sec,
+            end_sec: clip.end_sec,
+            output_mp4: mp4_path.clone(),
+            ass_path,
+        });
 
         scenes.push(SceneSpec {
             id: clip.id.clone(),
@@ -257,6 +378,11 @@ pub fn run_auto_clip_pipeline(
         outputs.push(mp4_path);
     }
 
+    let workers = opts.jobs.clamp(1, 16);
+    if !opts.dry_run {
+        execute_jobs_parallel(&opts.ffmpeg_bin, &pending_jobs, workers)?;
+    }
+
     let board = Storyboard {
         title: "vidloom auto-clip".to_string(),
         ratio: opts.ratio,
@@ -267,11 +393,19 @@ pub fn run_auto_clip_pipeline(
     let draft_path = out_dir.join("draft_content.json");
     fs::write(&draft_path, draft.draft_content_json)?;
     fs::write(out_dir.join("draft_meta_info.json"), draft.draft_meta_json)?;
+    let manifest_path = write_batch_manifest(
+        out_dir,
+        &draft_path,
+        opts.dry_run,
+        workers,
+        &manifest_entries,
+    )?;
 
     Ok(BatchRenderSummary {
         clip_count: clips.len(),
         outputs,
         draft_path,
+        manifest_path,
         dry_run: opts.dry_run,
     })
 }
@@ -283,11 +417,14 @@ pub fn run_csv_render_pipeline(
     fit: FitMode,
     codec: CodecBackend,
     ffmpeg_bin: &str,
+    jobs: usize,
     dry_run: bool,
 ) -> io::Result<BatchRenderSummary> {
     fs::create_dir_all(out_dir)?;
     let board = load_storyboard_csv(csv_path, &[]).map_err(io::Error::other)?;
     let mut outputs = Vec::with_capacity(board.scenes.len());
+    let mut pending_jobs = Vec::with_capacity(board.scenes.len());
+    let mut manifest_entries = Vec::with_capacity(board.scenes.len());
 
     // Optional per-row source videos are resolved relative to CSV dir when present.
     let raw_csv = fs::read_to_string(csv_path)?;
@@ -328,35 +465,50 @@ pub fn run_csv_render_pipeline(
             if p.is_absolute() { p } else { csv_dir.join(p) }
         };
 
+        let start_sec = cursor;
+        let end_sec = cursor + scene.duration_sec;
         if !dry_run {
-            let job = TranscodeJob {
+            pending_jobs.push(TranscodeJob {
                 input: src_path,
                 output: mp4_path.clone(),
-                start_sec: cursor,
-                end_sec: cursor + scene.duration_sec,
+                start_sec,
+                end_sec,
                 ratio: board.ratio,
                 fit,
-                ass_path: Some(ass_path),
+                ass_path: Some(ass_path.clone()),
                 codec,
                 crf: 22,
                 loudnorm: true,
-            };
-            let args = build_transcode_args(&job);
-            run_ffmpeg_args(ffmpeg_bin, &args)?;
+            });
         }
-        cursor += scene.duration_sec;
+        manifest_entries.push(ManifestEntry {
+            id: scene.id.clone(),
+            start_sec,
+            end_sec,
+            output_mp4: mp4_path.clone(),
+            ass_path,
+        });
+        cursor = end_sec;
         outputs.push(mp4_path);
+    }
+
+    let workers = jobs.clamp(1, 16);
+    if !dry_run {
+        execute_jobs_parallel(ffmpeg_bin, &pending_jobs, workers)?;
     }
 
     let draft = compile_capcut_draft(&board, "scene_01.mp4", "audio.wav");
     let draft_path = out_dir.join("draft_content.json");
     fs::write(&draft_path, draft.draft_content_json)?;
     fs::write(out_dir.join("draft_meta_info.json"), draft.draft_meta_json)?;
+    let manifest_path =
+        write_batch_manifest(out_dir, &draft_path, dry_run, workers, &manifest_entries)?;
 
     Ok(BatchRenderSummary {
         clip_count: board.scenes.len(),
         outputs,
         draft_path,
+        manifest_path,
         dry_run,
     })
 }

@@ -299,6 +299,7 @@ fn auto_clip_and_csv_render_dry_run_work() {
         FitMode::BlurPad,
         CodecBackend::Libx264,
         "ffmpeg",
+        2,
         true,
     )
     .unwrap();

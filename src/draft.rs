@@ -172,12 +172,13 @@ pub fn compile_capcut_draft(
 pub fn export_agent_skill_schema() -> String {
     r#"{
   "tool": "vidloom",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Browser-free multi-threaded Rust video editing & localization engine.",
   "commands": [
     {"name": "probe", "args": ["--input <video.mp4>"], "outputs": ["stdout_media_info"]},
-    {"name": "auto-clip", "args": ["--input <video.mp4>", "--srt <path>", "--out <dir>", "--ratio <9:16|4:5|16:9>", "--blur-pad", "--max-clips <n>"], "outputs": ["clip_01.mp4", "clip_01.ass", "chapters.txt", "draft_content.json"]},
-    {"name": "render", "args": ["--csv <path>", "--out <dir>", "--blur-pad", "--nvenc"], "outputs": ["scene_01.mp4", "scene_01.ass", "draft_content.json"]},
+    {"name": "trim-silence", "args": ["--input <audio.wav>", "--out <dir>", "--threshold-db <db>", "--min-silence <s>", "--pad <s>"], "outputs": ["silence_report.json", "jumpcut_filtergraph.txt"]},
+    {"name": "auto-clip", "args": ["--input <video.mp4>", "--srt <path>", "--out <dir>", "--ratio <9:16|4:5|16:9>", "--blur-pad", "--max-clips <n>", "--jobs <n>"], "outputs": ["clip_01.mp4", "clip_01.ass", "chapters.txt", "draft_content.json", "manifest.json"]},
+    {"name": "render", "args": ["--csv <path>", "--out <dir>", "--blur-pad", "--jobs <n>", "--nvenc"], "outputs": ["scene_01.mp4", "scene_01.ass", "draft_content.json", "manifest.json"]},
     {"name": "clip", "args": ["--srt <path>", "--out <dir>"], "outputs": ["chapters.txt"]},
     {"name": "plan", "args": ["--csv <path>", "--out <dir>"], "outputs": ["karaoke.ass", "captions.srt", "draft_content.json", "draft_meta_info.json", "ebu_r128_filtergraph.txt"]},
     {"name": "demo", "args": ["--out <dir>", "--frames-per-scene <n>", "--fps <n>", "--threads <n>"], "outputs": ["vidloom_demo_9x16.mp4", "vidloom_demo_9x16.wav", "cover_9x16.png", "draft_content.json"]},
