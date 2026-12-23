@@ -23,6 +23,7 @@ pub mod motion;
 pub mod pipe_encoder;
 pub mod pipeline;
 pub mod probe;
+pub mod silence;
 pub mod storyboard;
 pub mod video_ops;
 pub mod vram_tuner;
@@ -49,6 +50,10 @@ pub use pipeline::{
     BenchmarkReport, PipelineSummary, StageReport, run_benchmark, run_demo_pipeline,
 };
 pub use probe::{MediaInfo, parse_ffprobe_kv, probe_media};
+pub use silence::{
+    KeepSegment, SilenceConfig, SilenceReport, SilenceSpan, WavPcm, build_jumpcut_filtergraph,
+    detect_silence, format_silence_report_json, read_wav_pcm_mono,
+};
 pub use storyboard::{
     AspectRatio, SceneSpec, Storyboard, TransitionKind, build_demo_storyboard, load_storyboard_csv,
     parse_hex_rgb, parse_timestamp,

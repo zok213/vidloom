@@ -11,10 +11,11 @@ use std::process::ExitCode;
 use vidloom::pipeline::default_threads;
 use vidloom::{
     AspectRatio, AutoClipOptions, ClipConfig, CodecBackend, DuckingConfig, FitMode, GpuSnapshot,
-    MotionConfig, SpeechSegment, VramTuner, build_ebu_r128_filtergraph, compile_capcut_draft,
-    export_agent_skill_schema, extract_highlights, format_chapters, load_storyboard_csv, parse_srt,
-    probe_media, render_karaoke_ass, render_srt, route_segment, run_auto_clip_pipeline,
-    run_benchmark, run_csv_render_pipeline, run_demo_pipeline,
+    MotionConfig, SilenceConfig, SpeechSegment, VramTuner, build_ebu_r128_filtergraph,
+    build_jumpcut_filtergraph, compile_capcut_draft, detect_silence, export_agent_skill_schema,
+    extract_highlights, format_chapters, format_silence_report_json, load_storyboard_csv,
+    parse_srt, probe_media, read_wav_pcm_mono, render_karaoke_ass, render_srt, route_segment,
+    run_auto_clip_pipeline, run_benchmark, run_csv_render_pipeline, run_demo_pipeline,
 };
 
 fn parse_flag_value(args: &[String], flag: &str) -> Option<String> {
@@ -30,6 +31,7 @@ fn print_usage() {
         "vidloom v0.3.0 — Browser-free multi-threaded Rust video automation engine\n\
          Usage:\n\
            vidloom probe --input <video.mp4>\n\
+           vidloom trim-silence --input <audio.wav> --out <dir> [--threshold-db -35] [--min-silence 0.4] [--pad 0.08]\n\
            vidloom auto-clip --input <video.mp4> --srt <path> --out <dir> [--ratio 9:16] [--blur-pad] [--max-clips 3] [--nvenc] [--dry-run]\n\
            vidloom render --csv <path> --out <dir> [--blur-pad] [--nvenc] [--dry-run]\n\
            vidloom demo --out <dir> [--frames-per-scene 30] [--fps 30] [--threads N] [--dry-run]\n\
@@ -368,10 +370,56 @@ fn cmd_render(args: &[String]) -> ExitCode {
     }
 }
 
+fn cmd_trim_silence(args: &[String]) -> ExitCode {
+    let Some(input) = parse_flag_value(args, "--input") else {
+        eprintln!("error: --input <audio.wav> is required");
+        return ExitCode::FAILURE;
+    };
+    let out_dir = PathBuf::from(parse_flag_value(args, "--out").unwrap_or_else(|| "out".into()));
+    let mut cfg = SilenceConfig::default();
+    if let Some(v) = parse_flag_value(args, "--threshold-db").and_then(|s| s.parse::<f32>().ok()) {
+        cfg.threshold_db = v;
+    }
+    if let Some(v) = parse_flag_value(args, "--min-silence").and_then(|s| s.parse::<f64>().ok()) {
+        cfg.min_silence_sec = v;
+    }
+    if let Some(v) = parse_flag_value(args, "--pad").and_then(|s| s.parse::<f64>().ok()) {
+        cfg.pad_sec = v;
+    }
+
+    let wav = match read_wav_pcm_mono(&PathBuf::from(&input)) {
+        Ok(w) => w,
+        Err(err) => {
+            eprintln!("error: cannot read WAV: {err}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let report = detect_silence(&wav.mono, wav.sample_rate, &cfg);
+    if let Err(err) = fs::create_dir_all(&out_dir) {
+        eprintln!("error: cannot create output dir: {err}");
+        return ExitCode::FAILURE;
+    }
+    let report_path = out_dir.join("silence_report.json");
+    let fg_path = out_dir.join("jumpcut_filtergraph.txt");
+    let _ = fs::write(&report_path, format_silence_report_json(&report));
+    let _ = fs::write(&fg_path, build_jumpcut_filtergraph(&report.keep_segments));
+    println!(
+        "[trim-silence] total={:.2}s kept={:.2}s removed={:.2}s ({} spans -> {} keep) | {}",
+        report.total_duration_sec,
+        report.kept_duration_sec,
+        report.removed_duration_sec,
+        report.silence_spans.len(),
+        report.keep_segments.len(),
+        report_path.display()
+    );
+    ExitCode::SUCCESS
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = env::args().skip(1).collect();
     match args.first().map(String::as_str) {
         Some("probe") => cmd_probe(&args[1..]),
+        Some("trim-silence") => cmd_trim_silence(&args[1..]),
         Some("auto-clip") => cmd_auto_clip(&args[1..]),
         Some("render") => cmd_render(&args[1..]),
         Some("demo") => cmd_demo(&args[1..]),
