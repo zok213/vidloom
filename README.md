@@ -7,12 +7,6 @@
 
 **Browser-free, multi-threaded pure-Rust video editing & localization engine** unifying five automated short-form video workflows — without spinning up Headless Chromium, Node.js, or Python runtime dependencies.
 
-<p align="center">
-  <img src="assets/preview_storyboard.png" alt="vidloom 3-scene 9:16 storyboard preview" width="880" />
-  <br/>
-  <sub>3-scene 9:16 storyboard preview matching <code>build_demo_storyboard()</code> (<code>Cut</code> &rarr; <code>Crossfade</code> &rarr; <code>WipeUp</code>)</sub>
-</p>
-
 ## Verified CI Benchmarks (`ubuntu-latest`, `--release`, `1080×1920`)
 
 Measured automatically in [GitHub Actions CI #2](https://github.com/zok213/vidloom/actions/runs/50963281462):
@@ -78,6 +72,22 @@ cargo run --release -- schema
 # Full 6-stage demo: 3-scene 90-frame 1080x1920 MP4 + ducked WAV + PNG cover + CapCut draft
 cargo run --release -- demo --out out/demo --frames-per-scene 30 --fps 30
 ```
+
+## Demo Samples
+
+Animated `9:16` previews illustrating `vidloom`'s core pipelines (`demo` 3-scene storyboard compositor with `Cut -> Crossfade -> WipeUp` + karaoke `{\k}` pills, and `auto-clip --blur-pad` converting `16:9` widescreen footage into vertical `9:16` reels):
+
+<p align="center">
+  <img src="assets/demo_reel_9x16.gif" alt="vidloom 3-scene 9:16 reel demo" width="260" />
+  &nbsp;&nbsp;&nbsp;&nbsp;
+  <img src="assets/demo_autoclip_blurpad.gif" alt="vidloom 16:9 to 9:16 blur-pad auto-clip demo" width="260" />
+  <br/>
+  <sub>Left: 3-scene <code>9:16</code> reel (<code>Cut &rarr; Crossfade &rarr; WipeUp</code> + karaoke pills) &nbsp;|&nbsp; Right: <code>16:9 &rarr; 9:16</code> Gaussian blur-pad auto-clip</sub>
+</p>
+
+<p align="center">
+  <img src="assets/preview_storyboard.png" alt="vidloom 3-scene 9:16 storyboard preview" width="860" />
+</p>
 
 ## License
 
