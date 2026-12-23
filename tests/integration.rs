@@ -4,13 +4,15 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use vidloom::{
     AspectRatio, AutoClipOptions, ClipConfig, CodecBackend, ComputeType, Device, DuckingConfig,
     Easing, EncodeConfig, FitMode, FrameBuffer, GlossaryEntry, GpuSnapshot, InpaintAlgorithm,
-    MotionConfig, PacingConfig, SpeechSegment, TranscodeJob, VramTuner, apply_glossary,
-    build_demo_storyboard, build_ebu_r128_filtergraph, build_pipe_args, build_transcode_args,
-    build_video_filter, compile_capcut_draft, export_agent_skill_schema, extract_highlights,
-    format_chapters, gain_at_time, load_storyboard_csv, mix_ducked_stereo, parse_ffprobe_kv,
-    parse_hex_rgb, parse_srt, parse_timestamp, render_karaoke_ass, render_srt, route_segment,
-    run_auto_clip_pipeline, run_benchmark, run_csv_render_pipeline, run_demo_pipeline,
-    segment_and_align, synthesize_demo_tracks, write_wav_stereo_i16,
+    MotionConfig, PacingConfig, SilenceConfig, SpeechSegment, TranscodeJob, VramTuner,
+    apply_glossary, build_demo_storyboard, build_ebu_r128_filtergraph, build_jumpcut_filtergraph,
+    build_pipe_args, build_transcode_args, build_video_filter, compile_capcut_draft,
+    detect_silence, export_agent_skill_schema, extract_highlights, format_chapters,
+    format_silence_report_json, gain_at_time, load_storyboard_csv, mix_ducked_stereo,
+    parse_ffprobe_kv, parse_hex_rgb, parse_srt, parse_timestamp, read_wav_pcm_mono,
+    render_karaoke_ass, render_srt, route_segment, run_auto_clip_pipeline, run_benchmark,
+    run_csv_render_pipeline, run_demo_pipeline, segment_and_align, synthesize_demo_tracks,
+    write_wav_stereo_i16,
 };
 
 fn temp_dir(tag: &str) -> PathBuf {
@@ -281,6 +283,7 @@ fn auto_clip_and_csv_render_dry_run_work() {
         &ac_dir,
         &AutoClipOptions {
             max_clips: 2,
+            jobs: 2,
             dry_run: true,
             ..AutoClipOptions::default()
         },
@@ -290,6 +293,10 @@ fn auto_clip_and_csv_render_dry_run_work() {
     assert!(ac_dir.join("clip_01.ass").is_file());
     assert!(ac_dir.join("chapters.txt").is_file());
     assert!(ac_dir.join("draft_content.json").is_file());
+    assert!(ac_summary.manifest_path.is_file());
+    let ac_manifest = std::fs::read_to_string(&ac_summary.manifest_path).unwrap();
+    assert!(ac_manifest.contains("\"version\": \"0.4.0\""));
+    assert!(ac_manifest.contains("\"jobs\": 2"));
     let _ = std::fs::remove_dir_all(&ac_dir);
 
     let r_dir = temp_dir("render");
@@ -306,5 +313,47 @@ fn auto_clip_and_csv_render_dry_run_work() {
     assert_eq!(r_summary.clip_count, 3);
     assert!(r_dir.join("vu_reel_01.ass").is_file());
     assert!(r_dir.join("draft_content.json").is_file());
+    assert!(r_summary.manifest_path.is_file());
+    let r_manifest = std::fs::read_to_string(&r_summary.manifest_path).unwrap();
+    assert!(r_manifest.contains("\"clip_count\": 3"));
     let _ = std::fs::remove_dir_all(&r_dir);
+}
+
+#[test]
+fn silence_wav_roundtrip_and_jumpcut_filtergraph_work() {
+    let dir = temp_dir("silence");
+    let wav_path = dir.join("speech_gap_speech.wav");
+    let sr = 16_000_u32;
+    let total = sr as usize * 3; // 3.0s: 1s tone, 1s silence, 1s tone
+    let mut samples = Vec::with_capacity(total);
+    for i in 0..total {
+        let s = if (sr as usize..sr as usize * 2).contains(&i) {
+            0.0_f32
+        } else {
+            let t = i as f32 / sr as f32;
+            0.35 * (std::f32::consts::TAU * 440.0 * t).sin()
+        };
+        samples.push([s, s]);
+    }
+    write_wav_stereo_i16(&wav_path, &samples, sr).unwrap();
+
+    let wav = read_wav_pcm_mono(&wav_path).unwrap();
+    assert_eq!(wav.sample_rate, sr);
+    assert_eq!(wav.channels, 2);
+    assert_eq!(wav.mono.len(), total);
+
+    let report = detect_silence(&wav.mono, wav.sample_rate, &SilenceConfig::default());
+    assert_eq!(report.silence_spans.len(), 1);
+    assert_eq!(report.keep_segments.len(), 2);
+    assert!(report.removed_duration_sec > 0.7);
+    assert!(report.retention_ratio < 0.8);
+
+    let fg = build_jumpcut_filtergraph(&report.keep_segments);
+    assert!(fg.contains("select='between(t,"));
+    assert!(fg.contains("aselect='between(t,"));
+
+    let json = format_silence_report_json(&report);
+    assert!(json.contains("\"silence_count\": 1"));
+    assert!(json.contains("\"keep_count\": 2"));
+    let _ = std::fs::remove_dir_all(&dir);
 }

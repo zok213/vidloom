@@ -62,6 +62,9 @@ jobs:
             -of default=noprint_wrappers=1 \
             /tmp/vl-demo/vidloom_demo_9x16.mp4 | tee /tmp/aprobe.txt
           grep -q "codec_name=aac" /tmp/aprobe.txt
+          cargo run --release -- trim-silence --input /tmp/vl-demo/vidloom_demo_9x16.wav --out /tmp/vl-silence
+          test -s /tmp/vl-silence/silence_report.json
+          test -s /tmp/vl-silence/jumpcut_filtergraph.txt
 
       - name: End-to-end real 16:9 -> 9:16 blur-pad auto-clip render
         run: |
@@ -76,11 +79,13 @@ jobs:
             --out /tmp/vl-autoclip \
             --ratio 9:16 \
             --blur-pad \
-            --max-clips 2
+            --max-clips 2 \
+            --jobs 2
           test -s /tmp/vl-autoclip/clip_01.mp4
           test -s /tmp/vl-autoclip/clip_01.ass
           test -s /tmp/vl-autoclip/chapters.txt
           test -s /tmp/vl-autoclip/draft_content.json
+          test -s /tmp/vl-autoclip/manifest.json
           ffprobe -v error -select_streams v:0 \
             -show_entries stream=codec_name,width,height \
             -of default=noprint_wrappers=1 \
