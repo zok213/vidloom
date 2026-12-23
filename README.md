@@ -5,7 +5,7 @@
 ![unsafe forbidden](https://img.shields.io/badge/unsafe-forbidden-blue)
 ![License MIT](https://img.shields.io/badge/license-MIT-green)
 
-**Browser-free, multi-threaded pure-Rust video editing & localization engine** unifying five automated short-form video workflows — without spinning up Headless Chromium, Node.js, or Python runtime dependencies.
+**Browser-free, multi-threaded pure-Rust video editing & localization engine (`v0.4.0`)** unifying automated short-form video workflows — silence jump-cuts, parallel FFmpeg batch clipping, karaoke localization, motion inpaint routing, and CapCut draft compilation — without Headless Chromium, Node.js, or Python runtime dependencies.
 
 ## Verified CI Benchmarks (`ubuntu-latest`, `--release`, `1080×1920`)
 
@@ -27,7 +27,9 @@ Measured automatically in [GitHub Actions CI #2](https://github.com/zok213/vidlo
                    ──▶ vram_tuner.rs   (   VRAM tiering & OOM recovery state machine)
   Timeline         ──▶ draft.rs        (5. Keyframed CapCut draft JSON + agent schema)
   Audio & Pixels   ──▶ audio_dsp.rs    (   Native PCM envelope ducking + -1.5 dBFS limiter)
+                   ──▶ silence.rs      (   WAV PCM reader, RMS silence detector & jump-cut graph)
                    ──▶ compositor.rs   (6. Multi-threaded RGB24 keyframe + karaoke engine)
+                   ──▶ video_ops.rs    (   Parallel --jobs N FFmpeg worker pool + manifest.json)
                            │
                            ▼  1 MiB buffered rawvideo rgb24 (pipe:0, stderr=null)
                       pipe_encoder.rs  ──▶ FFmpeg (libx264 / h264_nvenc + AAC) + cover PNG
@@ -41,6 +43,8 @@ Measured automatically in [GitHub Actions CI #2](https://github.com/zok213/vidlo
 | `src/motion.rs` & `src/vram_tuner.rs` | Routes segments to `Sttn { skip_detection }`, `LaMa`, or `ProPainter` via temporal delta/jitter/saturation/edge heuristics; deterministically handles CUDA OOM step-downs |
 | `src/draft.rs` | Compiles multi-track CapCut/JianYing `draft_content.json` + `draft_meta_info.json` with keyframe curves (`alpha`, `position_y`), plus `vidloom schema` for n8n/AI agents |
 | `src/compositor.rs` & `src/audio_dsp.rs` | Parallel row-band rendering (`std::thread::scope`), single reused `5.93 MiB` `1080×1920` RGB24 buffer, integer fixed-point alpha blending, word-by-word karaoke pills, stereo PCM envelope ducking & EBU R128 filtergraph |
+| `src/silence.rs` | Zero-dep RIFF/WAVE 16-bit PCM reader, sliding-window RMS silence detector (`-35 dBFS` default), padded keep-segments, deterministic JSON report & single-pass FFmpeg `select`/`aselect` jump-cut filtergraph |
+| `src/video_ops.rs` | Real `16:9 -> 9:16` `CenterCrop`/`BlurPad` transcoding, parallel `--jobs N` FFmpeg worker pool (`std::thread::scope`), CapCut draft export, and structured `manifest.json` batch report |
 
 ## Quickstart
 
@@ -48,11 +52,14 @@ Measured automatically in [GitHub Actions CI #2](https://github.com/zok213/vidlo
 # Inspect real source media metadata via ffprobe
 cargo run --release -- probe --input path/to/video.mp4
 
-# Real 16:9 -> 9:16 blur-pad auto-clip slicer with burned karaoke ASS + CapCut draft
-cargo run --release -- auto-clip --input video.mp4 --srt examples/sample_transcript.srt --out out/clips --ratio 9:16 --blur-pad --max-clips 2
+# Detect silences in a 16-bit PCM WAV & emit jump-cut FFmpeg filtergraph + JSON report
+cargo run --release -- trim-silence --input path/to/audio.wav --out out/silence --threshold-db -35 --min-silence 0.4 --pad 0.08
+
+# Real 16:9 -> 9:16 blur-pad auto-clip slicer with parallel workers + karaoke ASS + manifest.json
+cargo run --release -- auto-clip --input video.mp4 --srt examples/sample_transcript.srt --out out/clips --ratio 9:16 --blur-pad --max-clips 2 --jobs 2
 
 # Batch render CSV scenes with real footage (add --nvenc for NVIDIA GPU or --dry-run)
-cargo run --release -- render --csv examples/sample_scenes.csv --out out/batch --blur-pad
+cargo run --release -- render --csv examples/sample_scenes.csv --out out/batch --blur-pad --jobs 2
 
 # Single-thread vs. multi-thread 1080x1920 benchmark (no FFmpeg needed)
 cargo run --release -- bench --frames 60 --width 1080 --height 1920
