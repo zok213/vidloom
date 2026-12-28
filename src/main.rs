@@ -271,8 +271,9 @@ fn cmd_probe(args: &[String]) -> ExitCode {
 fn parse_ratio_flag(args: &[String]) -> Result<AspectRatio, String> {
     match parse_flag_value(args, "--ratio") {
         None => Ok(AspectRatio::Vertical9x16),
-        Some(raw) => AspectRatio::parse(&raw)
-            .map_err(|err| format!("invalid --ratio '{raw}': {err}")),
+        Some(raw) => {
+            AspectRatio::parse(&raw).map_err(|err| format!("invalid --ratio '{raw}': {err}"))
+        }
     }
 }
 
