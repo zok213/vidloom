@@ -7,6 +7,9 @@ use std::env;
 use std::fs;
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static STAGE_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 use vidloom::pipeline::default_threads;
 use vidloom::{
@@ -24,6 +27,81 @@ fn parse_flag_value(args: &[String], flag: &str) -> Option<String> {
 
 fn has_flag(args: &[String], flag: &str) -> bool {
     args.iter().any(|a| a == flag)
+}
+
+/// Escape control characters in a user-supplied value so it cannot manipulate
+/// terminal output when embedded in an error message. Printable characters are
+/// kept verbatim (including quotes), while control chars use `escape_default`.
+fn sanitize_for_stderr(raw: &str) -> String {
+    raw.chars()
+        .map(|c| {
+            if c.is_control() {
+                c.escape_default().to_string()
+            } else {
+                c.to_string()
+            }
+        })
+        .collect()
+}
+
+/// Parse an optional `--flag value` (or `--flag=value`) argument.
+///
+/// Returns `Ok(None)` when the flag is absent, `Ok(Some(value))` when present
+/// with a value, and `Err` when the flag is present but has no following value
+/// (e.g. it is the last argument, or immediately followed by another flag).
+fn parse_optional_flag_value(args: &[String], flag: &str) -> Result<Option<String>, String> {
+    if let Some(idx) = args.iter().position(|a| a == flag) {
+        if idx + 1 >= args.len() {
+            return Err(format!("missing value for {}", flag));
+        }
+        let next = &args[idx + 1];
+        if next.starts_with("--") {
+            return Err(format!("missing value for {}", flag));
+        }
+        return Ok(Some(next.clone()));
+    }
+    for a in args {
+        if let Some(rest) = a.strip_prefix(&format!("{flag}=")) {
+            return Ok(Some(rest.to_string()));
+        }
+    }
+    Ok(None)
+}
+
+/// Write both payloads to unique temporary staging files in `out_dir`, then
+/// rename them to their final names only after both writes succeed. Cleans up
+/// any temp files on error.
+fn stage_and_publish_trim_outputs(
+    out_dir: &std::path::Path,
+    report_json: &str,
+    filtergraph: &str,
+) -> Result<(), String> {
+    let pid = std::process::id();
+    let counter = STAGE_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let report_tmp = out_dir.join(format!("silence_report.json.tmp.{pid}.{counter}"));
+    let fg_tmp = out_dir.join(format!("jumpcut_filtergraph.txt.tmp.{pid}.{counter}"));
+    let report_final = out_dir.join("silence_report.json");
+    let fg_final = out_dir.join("jumpcut_filtergraph.txt");
+
+    if let Err(err) = fs::write(&report_tmp, report_json) {
+        let _ = fs::remove_file(&report_tmp);
+        return Err(format!("cannot write {}: {err}", report_tmp.display()));
+    }
+    if let Err(err) = fs::write(&fg_tmp, filtergraph) {
+        let _ = fs::remove_file(&report_tmp);
+        let _ = fs::remove_file(&fg_tmp);
+        return Err(format!("cannot write {}: {err}", fg_tmp.display()));
+    }
+    if let Err(err) = fs::rename(&report_tmp, &report_final) {
+        let _ = fs::remove_file(&report_tmp);
+        let _ = fs::remove_file(&fg_tmp);
+        return Err(format!("cannot rename {}: {err}", report_final.display()));
+    }
+    if let Err(err) = fs::rename(&fg_tmp, &fg_final) {
+        let _ = fs::remove_file(&fg_tmp);
+        return Err(format!("cannot rename {}: {err}", fg_final.display()));
+    }
+    Ok(())
 }
 
 fn print_usage() {
@@ -269,42 +347,57 @@ fn cmd_probe(args: &[String]) -> ExitCode {
 }
 
 fn parse_ratio_flag(args: &[String]) -> Result<AspectRatio, String> {
-    match parse_flag_value(args, "--ratio") {
+    match parse_optional_flag_value(args, "--ratio")? {
         None => Ok(AspectRatio::Vertical9x16),
-        Some(raw) => {
-            AspectRatio::parse(&raw).map_err(|err| format!("invalid --ratio '{raw}': {err}"))
-        }
+        Some(raw) => AspectRatio::parse(&raw)
+            .map_err(|err| format!("invalid --ratio '{}': {err}", sanitize_for_stderr(&raw))),
     }
 }
 
 fn parse_silence_config(args: &[String]) -> Result<SilenceConfig, String> {
     let mut cfg = SilenceConfig::default();
-    if let Some(raw) = parse_flag_value(args, "--threshold-db") {
-        let v = raw
-            .parse::<f32>()
-            .map_err(|_| format!("invalid --threshold-db '{raw}': expected finite number"))?;
+    if let Some(raw) = parse_optional_flag_value(args, "--threshold-db")? {
+        let v = raw.parse::<f32>().map_err(|_| {
+            format!(
+                "invalid --threshold-db '{}': expected finite number",
+                sanitize_for_stderr(&raw)
+            )
+        })?;
         if !v.is_finite() {
-            return Err(format!("invalid --threshold-db '{raw}': must be finite"));
+            return Err(format!(
+                "invalid --threshold-db '{}': must be finite",
+                sanitize_for_stderr(&raw)
+            ));
         }
         cfg.threshold_db = v;
     }
-    if let Some(raw) = parse_flag_value(args, "--min-silence") {
-        let v = raw
-            .parse::<f64>()
-            .map_err(|_| format!("invalid --min-silence '{raw}': expected finite number >= 0"))?;
+    if let Some(raw) = parse_optional_flag_value(args, "--min-silence")? {
+        let v = raw.parse::<f64>().map_err(|_| {
+            format!(
+                "invalid --min-silence '{}': expected finite number >= 0",
+                sanitize_for_stderr(&raw)
+            )
+        })?;
         if !v.is_finite() || v < 0.0 {
             return Err(format!(
-                "invalid --min-silence '{raw}': must be finite and >= 0"
+                "invalid --min-silence '{}': must be finite and >= 0",
+                sanitize_for_stderr(&raw)
             ));
         }
         cfg.min_silence_sec = v;
     }
-    if let Some(raw) = parse_flag_value(args, "--pad") {
-        let v = raw
-            .parse::<f64>()
-            .map_err(|_| format!("invalid --pad '{raw}': expected finite number >= 0"))?;
+    if let Some(raw) = parse_optional_flag_value(args, "--pad")? {
+        let v = raw.parse::<f64>().map_err(|_| {
+            format!(
+                "invalid --pad '{}': expected finite number >= 0",
+                sanitize_for_stderr(&raw)
+            )
+        })?;
         if !v.is_finite() || v < 0.0 {
-            return Err(format!("invalid --pad '{raw}': must be finite and >= 0"));
+            return Err(format!(
+                "invalid --pad '{}': must be finite and >= 0",
+                sanitize_for_stderr(&raw)
+            ));
         }
         cfg.pad_sec = v;
     }
@@ -448,13 +541,10 @@ fn cmd_trim_silence(args: &[String]) -> ExitCode {
         return ExitCode::FAILURE;
     }
     let report_path = out_dir.join("silence_report.json");
-    let fg_path = out_dir.join("jumpcut_filtergraph.txt");
-    if let Err(err) = fs::write(&report_path, format_silence_report_json(&report)) {
-        eprintln!("error: cannot write {}: {err}", report_path.display());
-        return ExitCode::FAILURE;
-    }
-    if let Err(err) = fs::write(&fg_path, build_jumpcut_filtergraph(&report.keep_segments)) {
-        eprintln!("error: cannot write {}: {err}", fg_path.display());
+    let report_json = format_silence_report_json(&report);
+    let filtergraph = build_jumpcut_filtergraph(&report.keep_segments);
+    if let Err(err) = stage_and_publish_trim_outputs(&out_dir, &report_json, &filtergraph) {
+        eprintln!("error: cannot write outputs: {err}");
         return ExitCode::FAILURE;
     }
     println!(
@@ -516,6 +606,14 @@ mod tests {
     }
 
     #[test]
+    fn parse_ratio_flag_trailing_returns_err() {
+        assert_eq!(
+            parse_ratio_flag(&s(&["--ratio"])),
+            Err("missing value for --ratio".to_string())
+        );
+    }
+
+    #[test]
     fn parse_silence_config_accepts_valid_values() {
         let cfg = parse_silence_config(&s(&[
             "--threshold-db",
@@ -540,5 +638,79 @@ mod tests {
         assert!(parse_silence_config(&s(&["--min-silence", "NaN"])).is_err());
         assert!(parse_silence_config(&s(&["--pad", "-1"])).is_err());
         assert!(parse_silence_config(&s(&["--pad", "inf"])).is_err());
+    }
+
+    #[test]
+    fn parse_optional_flag_trailing_all_flags() {
+        for flag in ["--ratio", "--threshold-db", "--min-silence", "--pad"] {
+            let args = s(&[flag]);
+            let is_err = match flag {
+                "--ratio" => parse_ratio_flag(&args).is_err(),
+                _ => parse_silence_config(&args).is_err(),
+            };
+            assert!(is_err, "{flag} should error when trailing");
+        }
+    }
+
+    #[test]
+    fn sanitize_escapes_control_chars() {
+        let raw = "\x1b[31mbad\n";
+        let msg = format!("invalid --ratio '{}': x", sanitize_for_stderr(raw));
+        assert!(!msg.contains('\x1b'));
+        assert!(!msg.contains('\n'));
+        assert!(msg.contains("\\u{1b}"));
+        assert!(msg.contains("\\n"));
+        // ensure normal chars readable
+        let clean = sanitize_for_stderr("abc123");
+        assert_eq!(clean, "abc123");
+    }
+
+    #[test]
+    fn stage_and_publish_writes_both_files() {
+        let dir = std::env::temp_dir().join(format!(
+            "vidloom_stage_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        stage_and_publish_trim_outputs(&dir, "report", "graph").unwrap();
+        assert_eq!(
+            std::fs::read_to_string(dir.join("silence_report.json")).unwrap(),
+            "report"
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.join("jumpcut_filtergraph.txt")).unwrap(),
+            "graph"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn stage_and_publish_cleans_up_on_failure() {
+        // make out_dir a file to force write failure
+        let path = std::env::temp_dir().join(format!(
+            "vidloom_bad_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::write(&path, "x").unwrap();
+        let res = stage_and_publish_trim_outputs(&path, "report", "graph");
+        assert!(res.is_err());
+        // no temp leftovers
+        let leftovers: Vec<_> = std::fs::read_dir(std::env::temp_dir())
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| {
+                e.file_name()
+                    .to_string_lossy()
+                    .starts_with("silence_report.json.tmp.")
+            })
+            .collect();
+        assert!(leftovers.is_empty());
+        let _ = std::fs::remove_file(&path);
     }
 }
