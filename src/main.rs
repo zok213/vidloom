@@ -268,6 +268,48 @@ fn cmd_probe(args: &[String]) -> ExitCode {
     }
 }
 
+fn parse_ratio_flag(args: &[String]) -> Result<AspectRatio, String> {
+    match parse_flag_value(args, "--ratio") {
+        None => Ok(AspectRatio::Vertical9x16),
+        Some(raw) => AspectRatio::parse(&raw)
+            .map_err(|err| format!("invalid --ratio '{raw}': {err}")),
+    }
+}
+
+fn parse_silence_config(args: &[String]) -> Result<SilenceConfig, String> {
+    let mut cfg = SilenceConfig::default();
+    if let Some(raw) = parse_flag_value(args, "--threshold-db") {
+        let v = raw
+            .parse::<f32>()
+            .map_err(|_| format!("invalid --threshold-db '{raw}': expected finite number"))?;
+        if !v.is_finite() {
+            return Err(format!("invalid --threshold-db '{raw}': must be finite"));
+        }
+        cfg.threshold_db = v;
+    }
+    if let Some(raw) = parse_flag_value(args, "--min-silence") {
+        let v = raw
+            .parse::<f64>()
+            .map_err(|_| format!("invalid --min-silence '{raw}': expected finite number >= 0"))?;
+        if !v.is_finite() || v < 0.0 {
+            return Err(format!(
+                "invalid --min-silence '{raw}': must be finite and >= 0"
+            ));
+        }
+        cfg.min_silence_sec = v;
+    }
+    if let Some(raw) = parse_flag_value(args, "--pad") {
+        let v = raw
+            .parse::<f64>()
+            .map_err(|_| format!("invalid --pad '{raw}': expected finite number >= 0"))?;
+        if !v.is_finite() || v < 0.0 {
+            return Err(format!("invalid --pad '{raw}': must be finite and >= 0"));
+        }
+        cfg.pad_sec = v;
+    }
+    Ok(cfg)
+}
+
 fn cmd_auto_clip(args: &[String]) -> ExitCode {
     let Some(input) = parse_flag_value(args, "--input") else {
         eprintln!("error: --input <video.mp4> is required");
@@ -278,12 +320,13 @@ fn cmd_auto_clip(args: &[String]) -> ExitCode {
         return ExitCode::FAILURE;
     };
     let out_dir = PathBuf::from(parse_flag_value(args, "--out").unwrap_or_else(|| "out".into()));
-    let ratio = parse_flag_value(args, "--ratio")
-        .as_deref()
-        .map(AspectRatio::parse)
-        .transpose()
-        .unwrap_or(Some(AspectRatio::Vertical9x16))
-        .unwrap_or(AspectRatio::Vertical9x16);
+    let ratio = match parse_ratio_flag(args) {
+        Ok(r) => r,
+        Err(msg) => {
+            eprintln!("error: {msg}");
+            return ExitCode::FAILURE;
+        }
+    };
     let fit = if has_flag(args, "--blur-pad") {
         FitMode::BlurPad
     } else {
@@ -383,16 +426,13 @@ fn cmd_trim_silence(args: &[String]) -> ExitCode {
         return ExitCode::FAILURE;
     };
     let out_dir = PathBuf::from(parse_flag_value(args, "--out").unwrap_or_else(|| "out".into()));
-    let mut cfg = SilenceConfig::default();
-    if let Some(v) = parse_flag_value(args, "--threshold-db").and_then(|s| s.parse::<f32>().ok()) {
-        cfg.threshold_db = v;
-    }
-    if let Some(v) = parse_flag_value(args, "--min-silence").and_then(|s| s.parse::<f64>().ok()) {
-        cfg.min_silence_sec = v;
-    }
-    if let Some(v) = parse_flag_value(args, "--pad").and_then(|s| s.parse::<f64>().ok()) {
-        cfg.pad_sec = v;
-    }
+    let cfg = match parse_silence_config(args) {
+        Ok(c) => c,
+        Err(msg) => {
+            eprintln!("error: {msg}");
+            return ExitCode::FAILURE;
+        }
+    };
 
     let wav = match read_wav_pcm_mono(&PathBuf::from(&input)) {
         Ok(w) => w,
@@ -408,8 +448,14 @@ fn cmd_trim_silence(args: &[String]) -> ExitCode {
     }
     let report_path = out_dir.join("silence_report.json");
     let fg_path = out_dir.join("jumpcut_filtergraph.txt");
-    let _ = fs::write(&report_path, format_silence_report_json(&report));
-    let _ = fs::write(&fg_path, build_jumpcut_filtergraph(&report.keep_segments));
+    if let Err(err) = fs::write(&report_path, format_silence_report_json(&report)) {
+        eprintln!("error: cannot write {}: {err}", report_path.display());
+        return ExitCode::FAILURE;
+    }
+    if let Err(err) = fs::write(&fg_path, build_jumpcut_filtergraph(&report.keep_segments)) {
+        eprintln!("error: cannot write {}: {err}", fg_path.display());
+        return ExitCode::FAILURE;
+    }
     println!(
         "[trim-silence] total={:.2}s kept={:.2}s removed={:.2}s ({} spans -> {} keep) | {}",
         report.total_duration_sec,
@@ -442,5 +488,56 @@ fn main() -> ExitCode {
             print_usage();
             ExitCode::SUCCESS
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn s(items: &[&str]) -> Vec<String> {
+        items.iter().map(|v| (*v).to_string()).collect()
+    }
+
+    #[test]
+    fn parse_ratio_flag_accepts_default_and_valid() {
+        assert_eq!(parse_ratio_flag(&[]), Ok(AspectRatio::Vertical9x16));
+        assert_eq!(
+            parse_ratio_flag(&s(&["--ratio", "16:9"])),
+            Ok(AspectRatio::Landscape16x9)
+        );
+    }
+
+    #[test]
+    fn parse_ratio_flag_rejects_invalid() {
+        let err = parse_ratio_flag(&s(&["--ratio", "21:9"])).unwrap_err();
+        assert!(err.contains("21:9"));
+    }
+
+    #[test]
+    fn parse_silence_config_accepts_valid_values() {
+        let cfg = parse_silence_config(&s(&[
+            "--threshold-db",
+            "-42.5",
+            "--min-silence",
+            "0.25",
+            "--pad",
+            "0",
+        ]))
+        .unwrap();
+        assert!((cfg.threshold_db + 42.5).abs() < 1e-6);
+        assert!((cfg.min_silence_sec - 0.25).abs() < 1e-9);
+        assert_eq!(cfg.pad_sec, 0.0);
+    }
+
+    #[test]
+    fn parse_silence_config_rejects_bad_values() {
+        assert!(parse_silence_config(&s(&["--threshold-db", "abc"])).is_err());
+        assert!(parse_silence_config(&s(&["--threshold-db", "NaN"])).is_err());
+        assert!(parse_silence_config(&s(&["--threshold-db", "inf"])).is_err());
+        assert!(parse_silence_config(&s(&["--min-silence", "-0.1"])).is_err());
+        assert!(parse_silence_config(&s(&["--min-silence", "NaN"])).is_err());
+        assert!(parse_silence_config(&s(&["--pad", "-1"])).is_err());
+        assert!(parse_silence_config(&s(&["--pad", "inf"])).is_err());
     }
 }
