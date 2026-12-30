@@ -1,11 +1,17 @@
 # vidloom
 
 [![CI](https://github.com/zok213/vidloom/actions/workflows/ci.yml/badge.svg)](https://github.com/zok213/vidloom/actions/workflows/ci.yml)
+[![crates.io](https://img.shields.io/crates/v/vidloom.svg)](https://crates.io/crates/vidloom)
+[![docs.rs](https://docs.rs/vidloom/badge.svg)](https://docs.rs/vidloom)
 ![Zero Dependencies](https://img.shields.io/badge/dependencies-0-brightgreen)
 ![unsafe forbidden](https://img.shields.io/badge/unsafe-forbidden-blue)
 ![License MIT](https://img.shields.io/badge/license-MIT-green)
 
 **Browser-free, multi-threaded pure-Rust video editing & localization engine (`v0.4.0`)** unifying automated short-form video workflows — silence jump-cuts, parallel FFmpeg batch clipping, karaoke localization, motion inpaint routing, and CapCut draft compilation — without Headless Chromium, Node.js, or Python runtime dependencies.
+
+```bash
+cargo install vidloom
+```
 
 ## Verified CI Benchmarks (`ubuntu-latest`, `--release`, `1080×1920`)
 
