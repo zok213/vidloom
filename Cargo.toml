@@ -5,6 +5,10 @@ edition = "2024"
 license = "MIT"
 description = "Browser-free multi-threaded Rust video editing & localization engine unifying auto-clipping, script-to-reel storyboarding, karaoke subtitle pacing, motion inpaint routing, EBU R128 ducking, and CapCut draft compilation."
 repository = "https://github.com/zok213/vidloom"
+documentation = "https://docs.rs/vidloom"
+readme = "README.md"
+keywords = ["video", "ffmpeg", "cli", "subtitles", "automation"]
+categories = ["command-line-utilities", "multimedia::video"]
 authors = ["Mai Phuoc Minh Tai <maiphuocminhtai2103@gmail.com>"]
 
 [lib]
