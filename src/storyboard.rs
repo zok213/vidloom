@@ -220,7 +220,7 @@ pub fn parse_hex_rgb(raw: &str) -> Result<([u8; 3], String), String> {
     Ok(([r, g, b], format!("#{}", hex.to_ascii_uppercase())))
 }
 
-fn split_csv_line(line: &str) -> Vec<String> {
+pub(crate) fn split_csv_line(line: &str) -> Vec<String> {
     let mut fields = Vec::new();
     let mut cur = String::new();
     let mut in_quotes = false;
@@ -300,8 +300,24 @@ pub fn build_demo_storyboard(fps: u32, frames_per_scene: usize) -> Storyboard {
     }
 }
 
+/// Per-row source metadata extracted alongside a [`Storyboard`] from CSV.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct CsvSceneSource {
+    pub start_sec: f64,
+    pub end_sec: f64,
+    pub input_video: String,
+}
+
 /// Load a CSV scene manifest into a [`Storyboard`] with glossary + karaoke alignment.
 pub fn load_storyboard_csv(path: &Path, glossary: &[GlossaryEntry]) -> Result<Storyboard, String> {
+    load_storyboard_csv_with_sources(path, glossary).map(|(board, _)| board)
+}
+
+/// Load a CSV scene manifest together with each row's explicit timestamps and optional `input_video`.
+pub(crate) fn load_storyboard_csv_with_sources(
+    path: &Path,
+    glossary: &[GlossaryEntry],
+) -> Result<(Storyboard, Vec<CsvSceneSource>), String> {
     let content = fs::read_to_string(path).map_err(|e| format!("Failed reading CSV: {e}"))?;
     let mut lines = content.lines().filter(|l| !l.trim().is_empty());
     let header_line = lines
@@ -331,6 +347,7 @@ pub fn load_storyboard_csv(path: &Path, glossary: &[GlossaryEntry]) -> Result<St
 
     let pacing = PacingConfig::default();
     let mut scenes = Vec::new();
+    let mut sources = Vec::new();
     let mut seen = HashSet::new();
     let mut board_ratio = AspectRatio::Vertical9x16;
 
@@ -370,6 +387,11 @@ pub fn load_storyboard_csv(path: &Path, glossary: &[GlossaryEntry]) -> Result<St
             get("badge").to_string()
         };
 
+        sources.push(CsvSceneSource {
+            start_sec: start,
+            end_sec: end,
+            input_video: get("input_video").to_string(),
+        });
         scenes.push(SceneSpec {
             id,
             title: get("title").to_string(),
@@ -389,10 +411,13 @@ pub fn load_storyboard_csv(path: &Path, glossary: &[GlossaryEntry]) -> Result<St
         return Err("CSV contains no scene rows".to_string());
     }
 
-    Ok(Storyboard {
-        title: scenes[0].title.clone(),
-        ratio: board_ratio,
-        fps: 30,
-        scenes,
-    })
+    Ok((
+        Storyboard {
+            title: scenes[0].title.clone(),
+            ratio: board_ratio,
+            fps: 30,
+            scenes,
+        },
+        sources,
+    ))
 }

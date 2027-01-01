@@ -82,10 +82,17 @@ impl ClipProposal {
 }
 
 fn parse_srt_ts(raw: &str) -> Result<f64, String> {
-    let normalized = raw.trim().replace(',', ".");
+    let token = raw.split_whitespace().next().unwrap_or("");
+    let normalized = token.replace(',', ".");
     let parts: Vec<&str> = normalized.split(':').collect();
     if parts.len() != 3 {
         return Err(format!("Invalid SRT timestamp '{raw}'"));
+    }
+    if parts
+        .iter()
+        .any(|p| p.starts_with('-') || p.starts_with('+'))
+    {
+        return Err(format!("SRT timestamp out of range: '{raw}'"));
     }
     let h: f64 = parts[0]
         .parse()
@@ -96,20 +103,44 @@ fn parse_srt_ts(raw: &str) -> Result<f64, String> {
     let s: f64 = parts[2]
         .parse()
         .map_err(|_| format!("Invalid seconds in '{raw}'"))?;
+    if !h.is_finite()
+        || !m.is_finite()
+        || !s.is_finite()
+        || h < 0.0
+        || m < 0.0
+        || s < 0.0
+        || m >= 60.0
+        || s >= 60.0
+    {
+        return Err(format!("SRT timestamp out of range: '{raw}'"));
+    }
     Ok(h * 3600.0 + m * 60.0 + s)
 }
 
 /// Parse standard UTF-8 SubRip (`.srt`) transcript text into timed cues.
 pub fn parse_srt(input: &str) -> Result<Vec<TranscriptCue>, String> {
-    let cleaned = input.trim_start_matches('\u{feff}').replace("\r\n", "\n");
+    let cleaned = input
+        .trim_start_matches('\u{feff}')
+        .replace("\r\n", "\n")
+        .replace('\r', "\n");
     let mut cues = Vec::new();
+    let mut blocks: Vec<Vec<&str>> = Vec::new();
+    let mut current: Vec<&str> = Vec::new();
+    for line in cleaned.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            if !current.is_empty() {
+                blocks.push(std::mem::take(&mut current));
+            }
+        } else {
+            current.push(trimmed);
+        }
+    }
+    if !current.is_empty() {
+        blocks.push(current);
+    }
 
-    for block in cleaned.split("\n\n") {
-        let lines: Vec<&str> = block
-            .lines()
-            .map(str::trim)
-            .filter(|l| !l.is_empty())
-            .collect();
+    for lines in blocks {
         if lines.len() < 2 {
             continue;
         }
@@ -172,7 +203,18 @@ fn score_window(cues: &[TranscriptCue], keywords: &[String]) -> (f32, usize) {
             local += 0.9;
         }
         for kw in keywords {
-            if lower.contains(&kw.to_ascii_lowercase()) {
+            let kw_lower = kw.trim().to_ascii_lowercase();
+            if kw_lower.is_empty() {
+                continue;
+            }
+            let matched = if kw_lower.chars().any(char::is_whitespace) {
+                lower.contains(&kw_lower)
+            } else {
+                lower
+                    .split(|c: char| !c.is_ascii_alphanumeric())
+                    .any(|tok| tok == kw_lower)
+            };
+            if matched {
                 local += 1.5;
             }
         }

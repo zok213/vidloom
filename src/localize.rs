@@ -74,7 +74,7 @@ pub fn apply_glossary(text: &str, glossary: &[GlossaryEntry]) -> String {
     out
 }
 
-fn split_balanced_lines(text: &str, max_chars: usize, max_lines: usize) -> Vec<String> {
+fn split_balanced_lines(text: &str, max_chars: usize, _max_lines: usize) -> Vec<String> {
     let words: Vec<&str> = text.split_whitespace().collect();
     if words.is_empty() {
         return Vec::new();
@@ -102,9 +102,6 @@ fn split_balanced_lines(text: &str, max_chars: usize, max_lines: usize) -> Vec<S
         lines.push(current);
     }
 
-    if max_lines == 0 {
-        return lines;
-    }
     lines
 }
 
@@ -165,7 +162,9 @@ pub fn segment_and_align(
         let char_count = chunk.chars().count() as f64;
         let cps = char_count / share.max(0.05);
         let sps = word_strs.len() as f64 / share.max(0.05);
-        let pacing_ok = cps <= cfg.max_chars_per_sec && sps <= cfg.max_syllables_per_sec;
+        let lines_ok = cfg.max_lines == 0 || wrapped_lines.len() <= cfg.max_lines;
+        let pacing_ok =
+            cps <= cfg.max_chars_per_sec && sps <= cfg.max_syllables_per_sec && lines_ok;
 
         events.push(TimedCaption {
             start_sec: cursor,
@@ -199,6 +198,21 @@ fn format_srt_ts(seconds: f64) -> String {
     format!("{h:02}:{m:02}:{s:02},{ms:03}")
 }
 
+fn escape_ass_text(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '{' => out.push_str("\\{"),
+            '}' => out.push_str("\\}"),
+            '\n' => out.push_str("\\N"),
+            '\r' => {}
+            c => out.push(c),
+        }
+    }
+    out
+}
+
 /// Export timed captions as UTF-8 SubStation Alpha (`.ass`) with `{\k}` karaoke tags.
 pub fn render_karaoke_ass(
     title: &str,
@@ -211,10 +225,11 @@ pub fn render_karaoke_ass(
     let [r, g, b] = accent_rgb;
     let accent_bgr = format!("&H00{b:02X}{g:02X}{r:02X}");
     let total_end = captions.last().map(|c| c.end_sec).unwrap_or(5.0);
+    let escaped_title = escape_ass_text(title);
 
     let mut out = format!(
         "[Script Info]\n\
-         Title: vidloom - {title}\n\
+         Title: vidloom - {escaped_title}\n\
          ScriptType: v4.00+\n\
          WrapStyle: 0\n\
          ScaledBorderAndShadow: yes\n\
@@ -230,23 +245,48 @@ pub fn render_karaoke_ass(
 
     if !title.is_empty() {
         out.push_str(&format!(
-            "Dialogue: 1,0:00:00.00,{},TitleBanner,,0,0,0,,{title}\n",
+            "Dialogue: 1,0:00:00.00,{},TitleBanner,,0,0,0,,{escaped_title}\n",
             format_ass_ts(total_end)
         ));
     }
 
     for cap in captions {
         let karaoke_text = if cap.words.is_empty() {
-            cap.text.replace('\n', r"\N")
+            escape_ass_text(&cap.text)
         } else {
-            cap.words
-                .iter()
-                .map(|wt| {
-                    let cs = ((wt.end_sec - wt.start_sec).max(0.01) * 100.0).round() as u32;
-                    format!("{{\\k{cs}}}{}", wt.word)
-                })
-                .collect::<Vec<_>>()
-                .join(" ")
+            let line_counts: Vec<usize> = cap
+                .text
+                .split('\n')
+                .map(|line| line.split_whitespace().count())
+                .filter(|&c| c > 0)
+                .collect();
+            let total_line_words: usize = line_counts.iter().sum();
+            if line_counts.len() > 1 && total_line_words == cap.words.len() {
+                let mut offset = 0usize;
+                let mut rendered_lines = Vec::with_capacity(line_counts.len());
+                for count in line_counts {
+                    let line = cap.words[offset..offset + count]
+                        .iter()
+                        .map(|wt| {
+                            let cs = ((wt.end_sec - wt.start_sec).max(0.01) * 100.0).round() as u32;
+                            format!("{{\\k{cs}}}{}", escape_ass_text(&wt.word))
+                        })
+                        .collect::<Vec<_>>()
+                        .join(" ");
+                    rendered_lines.push(line);
+                    offset += count;
+                }
+                rendered_lines.join(r"\N")
+            } else {
+                cap.words
+                    .iter()
+                    .map(|wt| {
+                        let cs = ((wt.end_sec - wt.start_sec).max(0.01) * 100.0).round() as u32;
+                        format!("{{\\k{cs}}}{}", escape_ass_text(&wt.word))
+                    })
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            }
         };
         out.push_str(&format!(
             "Dialogue: 0,{},{},Karaoke,,0,0,0,,{karaoke_text}\n",
