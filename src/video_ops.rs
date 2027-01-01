@@ -3,13 +3,15 @@
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
 
 use crate::clipper::{ClipConfig, extract_highlights, format_chapters, parse_srt};
 use crate::draft::compile_capcut_draft;
 use crate::localize::{PacingConfig, render_karaoke_ass, segment_and_align};
 use crate::pipe_encoder::CodecBackend;
-use crate::storyboard::{AspectRatio, SceneSpec, Storyboard, TransitionKind, load_storyboard_csv};
+use crate::storyboard::{
+    AspectRatio, SceneSpec, Storyboard, TransitionKind, load_storyboard_csv_with_sources,
+};
 
 /// Aspect-ratio reframing mode applied to source footage.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -285,15 +287,22 @@ pub fn build_transcode_args(job: &TranscodeJob) -> Vec<String> {
 
 /// Execute FFmpeg with explicit argv list (no shell interpolation).
 pub fn run_ffmpeg_args(ffmpeg_bin: &str, args: &[String]) -> io::Result<()> {
-    let status = Command::new(ffmpeg_bin)
-        .args(args)
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()?;
-    if !status.success() {
-        return Err(io::Error::other(format!(
-            "FFmpeg exited with status {status}"
-        )));
+    let output = Command::new(ffmpeg_bin).args(args).output()?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let trimmed = stderr.trim();
+        let tail = if trimmed.chars().count() > 400 {
+            let skip = trimmed.chars().count() - 400;
+            trimmed.chars().skip(skip).collect::<String>()
+        } else {
+            trimmed.to_string()
+        };
+        let msg = if tail.is_empty() {
+            format!("FFmpeg exited with status {}", output.status)
+        } else {
+            format!("FFmpeg exited with status {}: {tail}", output.status)
+        };
+        return Err(io::Error::other(msg));
     }
     Ok(())
 }
@@ -421,35 +430,19 @@ pub fn run_csv_render_pipeline(
     dry_run: bool,
 ) -> io::Result<BatchRenderSummary> {
     fs::create_dir_all(out_dir)?;
-    let board = load_storyboard_csv(csv_path, &[]).map_err(io::Error::other)?;
+    let (board, sources) =
+        load_storyboard_csv_with_sources(csv_path, &[]).map_err(io::Error::other)?;
     let mut outputs = Vec::with_capacity(board.scenes.len());
     let mut pending_jobs = Vec::with_capacity(board.scenes.len());
     let mut manifest_entries = Vec::with_capacity(board.scenes.len());
 
     // Optional per-row source videos are resolved relative to CSV dir when present.
-    let raw_csv = fs::read_to_string(csv_path)?;
-    let mut lines = raw_csv.lines().filter(|l| !l.trim().is_empty());
-    let headers: Vec<String> = lines
-        .next()
-        .unwrap_or("")
-        .trim_start_matches('\u{feff}')
-        .split(',')
-        .map(|s| s.trim().to_string())
-        .collect();
-    let input_col = headers.iter().position(|h| h == "input_video");
-    let row_inputs: Vec<String> = lines
-        .map(|line| {
-            let cols: Vec<&str> = line.split(',').collect();
-            input_col
-                .and_then(|i| cols.get(i))
-                .map(|s| s.trim().to_string())
-                .unwrap_or_default()
-        })
-        .collect();
-    let csv_dir = csv_path.parent().unwrap_or_else(|| Path::new("."));
+    let csv_dir = match csv_path.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent,
+        _ => Path::new("."),
+    };
 
-    let mut cursor = 0.0_f64;
-    for (idx, scene) in board.scenes.iter().enumerate() {
+    for (scene, src) in board.scenes.iter().zip(sources.iter()) {
         let ass_path = out_dir.join(format!("{}.ass", scene.id));
         let mp4_path = out_dir.join(format!("{}.mp4", scene.id));
         fs::write(
@@ -457,16 +450,15 @@ pub fn run_csv_render_pipeline(
             render_karaoke_ass(&scene.title, board.ratio, scene.accent_rgb, &scene.captions),
         )?;
 
-        let src_name = row_inputs.get(idx).map(String::as_str).unwrap_or("");
-        let src_path = if src_name.is_empty() {
+        let src_path = if src.input_video.is_empty() {
             csv_dir.join("input.mp4")
         } else {
-            let p = PathBuf::from(src_name);
+            let p = PathBuf::from(&src.input_video);
             if p.is_absolute() { p } else { csv_dir.join(p) }
         };
 
-        let start_sec = cursor;
-        let end_sec = cursor + scene.duration_sec;
+        let start_sec = src.start_sec;
+        let end_sec = src.end_sec;
         if !dry_run {
             pending_jobs.push(TranscodeJob {
                 input: src_path,
@@ -488,7 +480,6 @@ pub fn run_csv_render_pipeline(
             output_mp4: mp4_path.clone(),
             ass_path,
         });
-        cursor = end_sec;
         outputs.push(mp4_path);
     }
 

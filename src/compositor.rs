@@ -562,7 +562,9 @@ impl FrameBuffer {
 
     /// Write the current RGB24 buffer to a binary PPM (`P6`) image file.
     pub fn write_ppm(&self, path: &Path) -> io::Result<()> {
-        if let Some(parent) = path.parent() {
+        if let Some(parent) = path.parent()
+            && !parent.as_os_str().is_empty()
+        {
             fs::create_dir_all(parent)?;
         }
         let mut file = File::create(path)?;

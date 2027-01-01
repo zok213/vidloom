@@ -90,15 +90,15 @@ pub fn gain_at_time(t: f64, segments: &[SpeechSegment], cfg: &DuckingConfig) -> 
 
     let mut min_gain = rest;
     for seg in segments {
-        if seg.end_sec <= seg.start_sec {
+        if !seg.start_sec.is_finite() || !seg.end_sec.is_finite() || seg.end_sec <= seg.start_sec {
             continue;
         }
-        let a_start = (seg.start_sec - attack).max(0.0);
+        let raw_a_start = seg.start_sec - attack;
         let r_end = seg.end_sec + release;
         let g = if t >= seg.start_sec && t <= seg.end_sec {
             duck
-        } else if t >= a_start && t < seg.start_sec {
-            let frac = ((t - a_start) / attack) as f32;
+        } else if t >= raw_a_start && t < seg.start_sec {
+            let frac = ((t - raw_a_start) / attack) as f32;
             rest - (rest - duck) * frac.clamp(0.0, 1.0)
         } else if t > seg.end_sec && t <= r_end {
             let frac = ((t - seg.end_sec) / release) as f32;
@@ -111,6 +111,10 @@ pub fn gain_at_time(t: f64, segments: &[SpeechSegment], cfg: &DuckingConfig) -> 
         }
     }
     min_gain
+}
+
+fn finite_or_zero(value: f32) -> f32 {
+    if value.is_finite() { value } else { 0.0 }
 }
 
 fn linear_to_dbfs(value: f32) -> f32 {
@@ -144,8 +148,10 @@ pub fn mix_ducked_stereo(
         let b = bgm.get(i).copied().unwrap_or([0.0, 0.0]);
         let v = voice.get(i).copied().unwrap_or([0.0, 0.0]);
 
-        let mut left = b[0] * g_bgm + v[0] * cfg.voice_gain;
-        let mut right = b[1] * g_bgm + v[1] * cfg.voice_gain;
+        let mut left = finite_or_zero(b[0]) * g_bgm + finite_or_zero(v[0]) * cfg.voice_gain;
+        let mut right = finite_or_zero(b[1]) * g_bgm + finite_or_zero(v[1]) * cfg.voice_gain;
+        left = finite_or_zero(left);
+        right = finite_or_zero(right);
 
         if left.abs() > ceiling {
             left = left.signum() * ceiling;
@@ -216,11 +222,23 @@ pub fn synthesize_demo_tracks(
 
 /// Write interleaved 16-bit PCM stereo RIFF/WAVE file using only `std`.
 pub fn write_wav_stereo_i16(path: &Path, samples: &[[f32; 2]], sample_rate: u32) -> io::Result<()> {
-    if let Some(parent) = path.parent() {
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
         fs::create_dir_all(parent)?;
     }
-    let data_bytes = (samples.len() * 4) as u32;
-    let riff_size = 36_u32.saturating_add(data_bytes);
+    let data_bytes = u32::try_from(samples.len().saturating_mul(4)).map_err(|_| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "WAV payload exceeds 4 GiB RIFF limit",
+        )
+    })?;
+    let riff_size = 36_u32.checked_add(data_bytes).ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "WAV payload exceeds 4 GiB RIFF limit",
+        )
+    })?;
     let byte_rate = sample_rate.saturating_mul(4);
 
     let mut file = File::create(path)?;
@@ -241,7 +259,7 @@ pub fn write_wav_stereo_i16(path: &Path, samples: &[[f32; 2]], sample_rate: u32)
     let mut pcm = Vec::with_capacity(samples.len() * 4);
     for frame in samples {
         for ch in frame {
-            let clamped = ch.clamp(-1.0, 1.0);
+            let clamped = finite_or_zero(*ch).clamp(-1.0, 1.0);
             let s = (clamped * i16::MAX as f32).round() as i16;
             pcm.extend_from_slice(&s.to_le_bytes());
         }
@@ -262,6 +280,9 @@ pub fn build_ebu_r128_filtergraph(segments: &[SpeechSegment], cfg: &DuckingConfi
     for seg in segments.iter().rev() {
         let s = seg.start_sec;
         let e = seg.end_sec;
+        if !s.is_finite() || !e.is_finite() || e <= s {
+            continue;
+        }
         let a_start = (s - attack_sec).max(0.0);
         let r_end = e + release_sec;
         let attack_term =

@@ -96,7 +96,7 @@ pub fn build_pipe_args(
     }
 
     if let Some(ass) = ass_path {
-        let escaped = ass.to_string_lossy().replace('\\', "/").replace(':', "\\:");
+        let escaped = crate::video_ops::escape_ass_path(ass);
         args.push("-vf".to_string());
         args.push(format!("ass='{escaped}'"));
     }

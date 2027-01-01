@@ -357,3 +357,157 @@ fn silence_wav_roundtrip_and_jumpcut_filtergraph_work() {
     assert!(json.contains("\"keep_count\": 2"));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn csv_render_preserves_explicit_timestamps_with_quoted_commas() {
+    let dir = temp_dir("csv_quoted");
+    std::fs::create_dir_all(&dir).unwrap();
+    let csv_path = dir.join("scenes.csv");
+    let csv = concat!(
+        "id,start,end,ratio,title,badge,subtitle_text,accent_hex,transition,input_video\n",
+        "s1,00:10,00:18,9:16,\"Part 1, Hook\",01,\"Hello, world\",#B91C1C,cut,clip_a.mp4\n",
+        "s2,01:05,01:15,9:16,\"Part 2, End\",02,\"Goodbye, world\",#D4AF37,crossfade,clip_b.mp4\n",
+    );
+    std::fs::write(&csv_path, csv).unwrap();
+
+    let out_dir = dir.join("out");
+    let summary = run_csv_render_pipeline(
+        &csv_path,
+        &out_dir,
+        FitMode::BlurPad,
+        CodecBackend::Libx264,
+        "ffmpeg",
+        1,
+        true,
+    )
+    .unwrap();
+    assert_eq!(summary.clip_count, 2);
+    let manifest = std::fs::read_to_string(&summary.manifest_path).unwrap();
+    assert!(manifest.contains("\"start_sec\": 10.000"));
+    assert!(manifest.contains("\"end_sec\": 18.000"));
+    assert!(manifest.contains("\"start_sec\": 65.000"));
+    assert!(manifest.contains("\"end_sec\": 75.000"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn bare_filename_writes_succeed_for_wav_and_ppm() {
+    struct RemoveOnDrop(PathBuf);
+    impl Drop for RemoveOnDrop {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let wav_name = format!("vidloom_bare_{nanos}.wav");
+    let ppm_name = format!("vidloom_bare_{nanos}.ppm");
+    let _wav_guard = RemoveOnDrop(PathBuf::from(&wav_name));
+    let _ppm_guard = RemoveOnDrop(PathBuf::from(&ppm_name));
+
+    write_wav_stereo_i16(std::path::Path::new(&wav_name), &[[0.1, -0.1]], 16_000).unwrap();
+    assert!(std::fs::metadata(&wav_name).unwrap().len() == 48);
+
+    let fb = FrameBuffer::new(4, 4);
+    fb.write_ppm(std::path::Path::new(&ppm_name)).unwrap();
+    assert!(std::fs::metadata(&ppm_name).unwrap().len() > 48);
+}
+
+#[test]
+fn dsp_gain_continuity_nan_sanitization_and_invalid_segments() {
+    let cfg = DuckingConfig::default();
+    let segs = [SpeechSegment {
+        start_sec: 0.01,
+        end_sec: 0.50,
+    }];
+    let duck = cfg.ducked_bgm_volume();
+    let g_before = gain_at_time(0.0099, &segs, &cfg);
+    assert!((g_before - duck).abs() < 0.01);
+
+    let bgm = [[f32::NAN, 0.2], [0.2, f32::INFINITY]];
+    let voice = [[0.1, 0.1], [0.1, 0.1]];
+    let (mixed, metrics) = mix_ducked_stereo(&bgm, &voice, 16_000, &segs, &cfg);
+    assert_eq!(mixed.len(), 2);
+    assert!(metrics.rms_dbfs.is_finite());
+    assert!(metrics.peak_dbfs.is_finite());
+
+    let invalid = [
+        SpeechSegment {
+            start_sec: 3.0,
+            end_sec: 2.0,
+        },
+        SpeechSegment {
+            start_sec: f64::NAN,
+            end_sec: 4.0,
+        },
+    ];
+    let fg = build_ebu_r128_filtergraph(&invalid, &cfg);
+    assert!(!fg.contains("if(lt("));
+}
+
+#[test]
+fn srt_parser_and_keyword_matching_handle_edge_cases() {
+    let with_coords = "1\r\n00:00:00,000 --> 00:00:03,000 X1:40 X2:600\r\nWe said main train.\r\n   \r\n2\r\n00:00:03,500 --> 00:00:06,000\r\nRust AI demo works.\r\n";
+    let cues = parse_srt(with_coords).unwrap();
+    assert_eq!(cues.len(), 2);
+
+    assert!(parse_srt("1\n-00:00:01,000 --> 00:00:02,000\nhi\n").is_err());
+    assert!(parse_srt("1\n00:65:00,000 --> 00:66:00,000\nhi\n").is_err());
+    assert!(parse_srt("1\n00:00:00,000 --> 00:00:NaN\nhi\n").is_err());
+
+    let cfg = ClipConfig {
+        min_sec: 2.0,
+        max_sec: 3.2,
+        max_clips: 1,
+        keywords: vec!["ai".into()],
+    };
+    let clips = extract_highlights(&cues, &cfg);
+    assert_eq!(clips.len(), 1);
+    assert!(clips[0].hook_title.contains("AI"));
+}
+
+#[test]
+fn localize_checks_max_lines_preserves_breaks_and_escapes_ass() {
+    let cfg = PacingConfig {
+        max_chars_per_line: 10,
+        max_lines: 2,
+        max_chars_per_sec: 100.0,
+        max_syllables_per_sec: 50.0,
+    };
+    let caps = segment_and_align("one two three four five six seven", 0.0, 5.0, &cfg);
+    assert_eq!(caps.len(), 1);
+    assert!(!caps[0].pacing_ok);
+
+    let ass = render_karaoke_ass(
+        "Title {raw}\\test",
+        AspectRatio::Vertical9x16,
+        [185, 28, 28],
+        &caps,
+    );
+    assert!(ass.contains(r"Title \{raw\}\\test"));
+    assert!(ass.contains(r"\N"));
+
+    let args = build_pipe_args(
+        &EncodeConfig::default(),
+        None,
+        Some(PathBuf::from(r"D:\it's [a,b]\sub.ass").as_path()),
+        PathBuf::from("out.mp4").as_path(),
+    );
+    let vf = args.windows(2).find(|w| w[0] == "-vf").unwrap()[1].clone();
+    assert!(vf.contains(r"\'"));
+    assert!(vf.contains(r"\,"));
+    assert!(vf.contains(r"\["));
+    assert!(vf.contains(r"\]"));
+}
+
+#[test]
+fn probe_rejects_bad_framerates_and_defaults_to_30() {
+    for bad in ["0/0", "-30/1", "NaN", "inf"] {
+        let v_out = format!("codec_name=h264\nwidth=640\nheight=480\nr_frame_rate={bad}\n");
+        let info = parse_ffprobe_kv(&v_out, "").unwrap();
+        assert!((info.fps - 30.0).abs() < 1e-6, "expected 30.0 for {bad}");
+    }
+}

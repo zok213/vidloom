@@ -25,12 +25,16 @@ fn parse_rate(raw: &str) -> f64 {
     let cleaned = raw.trim();
     if let Some((num, den)) = cleaned.split_once('/') {
         let n = num.parse::<f64>().unwrap_or(0.0);
-        let d = den.parse::<f64>().unwrap_or(1.0);
-        if d > 0.0 {
+        let d = den.parse::<f64>().unwrap_or(0.0);
+        if n.is_finite() && d.is_finite() && n > 0.0 && d > 0.0 {
             return n / d;
         }
+        return 0.0;
     }
-    cleaned.parse::<f64>().unwrap_or(0.0)
+    match cleaned.parse::<f64>() {
+        Ok(v) if v.is_finite() && v > 0.0 => v,
+        _ => 0.0,
+    }
 }
 
 /// Parse `ffprobe -of default=noprint_wrappers=1` key-value output into [`MediaInfo`].

@@ -188,6 +188,27 @@ fn cmd_bench(args: &[String]) -> ExitCode {
     ExitCode::SUCCESS
 }
 
+fn parse_positive_usize_flag(args: &[String], flag: &str, default: usize) -> Result<usize, String> {
+    match parse_optional_flag_value(args, flag)? {
+        None => Ok(default),
+        Some(raw) => {
+            let v = raw.parse::<usize>().map_err(|_| {
+                format!(
+                    "invalid {flag} '{}': expected positive integer",
+                    sanitize_for_stderr(&raw)
+                )
+            })?;
+            if v == 0 {
+                return Err(format!(
+                    "invalid {flag} '{}': must be >= 1",
+                    sanitize_for_stderr(&raw)
+                ));
+            }
+            Ok(v)
+        }
+    }
+}
+
 fn cmd_clip(args: &[String]) -> ExitCode {
     let Some(srt_raw) = parse_flag_value(args, "--srt") else {
         eprintln!("error: --srt <path> is required");
@@ -212,8 +233,15 @@ fn cmd_clip(args: &[String]) -> ExitCode {
     println!("{chapters}");
     if let Some(out) = parse_flag_value(args, "--out") {
         let out_dir = PathBuf::from(out);
-        let _ = fs::create_dir_all(&out_dir);
-        let _ = fs::write(out_dir.join("chapters.txt"), format!("{chapters}\n"));
+        if let Err(err) = fs::create_dir_all(&out_dir) {
+            eprintln!("error: cannot create output dir: {err}");
+            return ExitCode::FAILURE;
+        }
+        let chapters_path = out_dir.join("chapters.txt");
+        if let Err(err) = fs::write(&chapters_path, format!("{chapters}\n")) {
+            eprintln!("error: cannot write {}: {err}", chapters_path.display());
+            return ExitCode::FAILURE;
+        }
     }
     ExitCode::SUCCESS
 }
@@ -239,16 +267,7 @@ fn cmd_plan(args: &[String]) -> ExitCode {
     let caps = board.global_captions();
     let ass_path = out_dir.join("karaoke.ass");
     let srt_path = out_dir.join("captions.srt");
-    let _ = fs::write(
-        &ass_path,
-        render_karaoke_ass(&board.title, board.ratio, [185, 28, 28], &caps),
-    );
-    let _ = fs::write(&srt_path, render_srt(&caps));
-
     let draft = compile_capcut_draft(&board, "output.mp4", "audio.wav");
-    let _ = fs::write(out_dir.join("draft_content.json"), draft.draft_content_json);
-    let _ = fs::write(out_dir.join("draft_meta_info.json"), draft.draft_meta_json);
-
     let fg = build_ebu_r128_filtergraph(
         &[SpeechSegment {
             start_sec: 1.0,
@@ -256,7 +275,23 @@ fn cmd_plan(args: &[String]) -> ExitCode {
         }],
         &DuckingConfig::default(),
     );
-    let _ = fs::write(out_dir.join("ebu_r128_filtergraph.txt"), fg);
+
+    let files = [
+        (
+            ass_path.clone(),
+            render_karaoke_ass(&board.title, board.ratio, [185, 28, 28], &caps),
+        ),
+        (srt_path.clone(), render_srt(&caps)),
+        (out_dir.join("draft_content.json"), draft.draft_content_json),
+        (out_dir.join("draft_meta_info.json"), draft.draft_meta_json),
+        (out_dir.join("ebu_r128_filtergraph.txt"), fg),
+    ];
+    for (path, content) in files {
+        if let Err(err) = fs::write(&path, content) {
+            eprintln!("error: cannot write {}: {err}", path.display());
+            return ExitCode::FAILURE;
+        }
+    }
     println!(
         "[plan] {} scenes -> {} | {} | draft_content.json",
         board.scenes.len(),
@@ -426,17 +461,25 @@ fn cmd_auto_clip(args: &[String]) -> ExitCode {
     } else {
         FitMode::CenterCrop
     };
-    let max_clips = parse_flag_value(args, "--max-clips")
-        .and_then(|v| v.parse::<usize>().ok())
-        .unwrap_or(3);
+    let max_clips = match parse_positive_usize_flag(args, "--max-clips", 3) {
+        Ok(v) => v,
+        Err(msg) => {
+            eprintln!("error: {msg}");
+            return ExitCode::FAILURE;
+        }
+    };
     let codec = if has_flag(args, "--nvenc") {
         CodecBackend::H264Nvenc
     } else {
         CodecBackend::Libx264
     };
-    let jobs = parse_flag_value(args, "--jobs")
-        .and_then(|v| v.parse::<usize>().ok())
-        .unwrap_or(1);
+    let jobs = match parse_positive_usize_flag(args, "--jobs", 1) {
+        Ok(v) => v,
+        Err(msg) => {
+            eprintln!("error: {msg}");
+            return ExitCode::FAILURE;
+        }
+    };
     let dry_run = has_flag(args, "--dry-run");
     let opts = AutoClipOptions {
         ratio,
@@ -483,9 +526,13 @@ fn cmd_render(args: &[String]) -> ExitCode {
     } else {
         CodecBackend::Libx264
     };
-    let jobs = parse_flag_value(args, "--jobs")
-        .and_then(|v| v.parse::<usize>().ok())
-        .unwrap_or(1);
+    let jobs = match parse_positive_usize_flag(args, "--jobs", 1) {
+        Ok(v) => v,
+        Err(msg) => {
+            eprintln!("error: {msg}");
+            return ExitCode::FAILURE;
+        }
+    };
     let dry_run = has_flag(args, "--dry-run");
     match run_csv_render_pipeline(
         &PathBuf::from(csv_raw),
@@ -712,5 +759,21 @@ mod tests {
             .collect();
         assert!(leftovers.is_empty());
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn parse_positive_usize_flag_validates_strictly() {
+        assert_eq!(parse_positive_usize_flag(&[], "--jobs", 2), Ok(2));
+        assert_eq!(
+            parse_positive_usize_flag(&s(&["--jobs", "4"]), "--jobs", 1),
+            Ok(4)
+        );
+        assert_eq!(
+            parse_positive_usize_flag(&s(&["--jobs=3"]), "--jobs", 1),
+            Ok(3)
+        );
+        assert!(parse_positive_usize_flag(&s(&["--jobs", "0"]), "--jobs", 1).is_err());
+        assert!(parse_positive_usize_flag(&s(&["--jobs", "abc"]), "--jobs", 1).is_err());
+        assert!(parse_positive_usize_flag(&s(&["--max-clips", "0"]), "--max-clips", 3).is_err());
     }
 }
